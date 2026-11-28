@@ -12,7 +12,7 @@ class AFKMode(Mode):
     name = "AFK"
     description = "Clicks the game every so often so Roblox doesn't kick you for being idle."
     config_key = "afk"
-    order = 2
+    order = 3
 
     def info(self, config):
         a = config.get("afk", {})

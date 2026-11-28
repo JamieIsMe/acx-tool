@@ -15,6 +15,7 @@ from pynput import keyboard
 
 from core import ROUTES_DIR, Context, load_config
 from modes import MODES
+from modes.mob_farm import FARMS_DIR
 
 START_DELAY = 5  # seconds to click into Roblox after pressing Start
 
@@ -72,6 +73,7 @@ class App:
             raise RuntimeError("No modes found - the modes folder is missing from this build.")
         self.current = self.modes[0]
         self.option_values = {}  # remembered option per mode while the app is open
+        self.action_values = {}  # remembered Play/Record choice per mode
         self.countdown_until = None
 
         root.title("ACX Tool")
@@ -217,11 +219,26 @@ class App:
 
         self.option_var = tk.StringVar(value=self.option_values.get(mode.name, ""))
         self.option_widget = None
-        if mode.option_kind in ("text", "routes"):
+        self.action_btns = {}
+        self.action_var = tk.StringVar(value=self.action_values.get(mode.name, (mode.actions or ("",))[0]))
+        if mode.actions:
             row = tk.Frame(inner, bg=C["panel"])
             row.pack(fill="x", pady=(12, 0))
-            tk.Label(row, text=mode.option_label or "Option", bg=C["panel"], fg=C["text"],
-                     font=f(10, "bold"), width=10, anchor="w").pack(side="left")
+            tk.Label(row, text="Action", bg=C["panel"], fg=C["text"], font=f(10, "bold"),
+                     width=10, anchor="w").pack(side="left")
+            seg = tk.Frame(row, bg=C["field"], highlightthickness=1, highlightbackground=C["border"])
+            seg.pack(side="left")
+            for a in mode.actions:
+                b = tk.Label(seg, text=a, font=f(10, "bold"), padx=16, pady=5, cursor="hand2")
+                b.pack(side="left")
+                b.bind("<Button-1>", lambda e, a=a: self._set_action(a))
+                self.action_btns[a] = b
+        if mode.option_kind in ("text", "routes", "farms"):
+            row = tk.Frame(inner, bg=C["panel"])
+            row.pack(fill="x", pady=(10 if mode.actions else 12, 0))
+            self.option_label = tk.Label(row, text=mode.option_label or "Option", bg=C["panel"], fg=C["text"],
+                                         font=f(10, "bold"), width=10, anchor="w")
+            self.option_label.pack(side="left")
             if mode.option_kind == "text":
                 self.option_widget = tk.Entry(row, textvariable=self.option_var, bg=C["field"], fg=C["text"],
                                               insertbackground=C["text"], relief="flat", font=f(10),
@@ -232,19 +249,43 @@ class App:
                 self.option_widget = ttk.Combobox(row, textvariable=self.option_var, state="readonly",
                                                   style="Dark.TCombobox", font=f(10))
                 self.option_widget.pack(side="left", fill="x", expand=True)
-                refresh = FlatButton(row, "↻", self._load_routes, C["field"], C["border"], fg=C["text"],
+                refresh = FlatButton(row, "↻", self._load_options, C["field"], C["border"], fg=C["text"],
                                      size=11, padx=10, pady=4)
                 refresh.pack(side="left", padx=(6, 0))
-                self._load_routes()
+                self._load_options()
+        self._set_action(self.action_var.get())
 
-    def _load_routes(self):
-        routes = sorted(p.stem for p in ROUTES_DIR.glob("*.json")) if ROUTES_DIR.exists() else []
-        if not isinstance(self.option_widget, ttk.Combobox):
+    def _set_action(self, action):
+        """Play/Record switch (only on tabs that have one)."""
+        if self.running() or not self.action_btns:
             return
-        self.option_widget["values"] = routes
-        if self.option_var.get() not in routes:
-            self.option_var.set(routes[0] if routes else "")
-        if not routes:
+        self.action_var.set(action)
+        self.action_values[self.current.name] = action
+        for a, b in self.action_btns.items():
+            on = a == action
+            b.config(bg=C["accent"] if on else C["field"], fg="#ffffff" if on else C["muted"])
+        if self.current.option_kind == "farms" and self.option_widget is not None:
+            recording = action == "Record"
+            # Record: type a new name (or pick one to replace). Play: pick from the list.
+            self.option_widget.config(state="normal" if recording else "readonly")
+            self.option_label.config(text="New name" if recording else (self.current.option_label or "Option"))
+            if not recording and self.option_var.get() not in self.option_widget["values"]:
+                vals = self.option_widget["values"]
+                self.option_var.set(vals[0] if vals else "")
+
+    def _option_folder(self):
+        return {"routes": ROUTES_DIR, "farms": FARMS_DIR}.get(self.current.option_kind)
+
+    def _load_options(self):
+        folder = self._option_folder()
+        if folder is None or not isinstance(self.option_widget, ttk.Combobox):
+            return
+        names = sorted(p.stem for p in folder.glob("*.json")) if folder.exists() else []
+        self.option_widget["values"] = names
+        recording = self.current.actions and self.action_var.get() == "Record"
+        if not recording and self.option_var.get() not in names:
+            self.option_var.set(names[0] if names else "")
+        if not names and self.current.option_kind == "routes":
             self.log("No recorded routes yet: use the Record Route tab first.")
 
     def _remember_option(self):
@@ -266,12 +307,24 @@ class App:
         if mode_cls.option_kind == "text" and not option:
             self.log(f"Enter a {mode_cls.option_label.lower() or 'value'} first.", tag="warn")
             return
+        action = self.action_var.get() if mode_cls.actions else ""
+        if mode_cls.option_kind == "farms":
+            if action == "Record" and not option:
+                self.log("Type a name for the new recording first.", tag="warn")
+                return
+            if action == "Record" and (FARMS_DIR / f"{option}.json").exists():
+                self.log(f"'{option}' already exists - it will be replaced when you press F8.", tag="warn")
+            if action == "Play" and not option:
+                self.log("Pick a recording first (switch to Record to make one).", tag="warn")
+                return
         self._remember_option()
         self.ctx = Context(load_config(), self.log, option)  # config is re-read every start
+        self.ctx.action = action
         self.raids_lbl.config(text="")
         self._set_running_ui(True)
         self.countdown_until = time.time() + START_DELAY
-        self.log(f"Starting {mode_cls.name}" + (f" ({option})" if option else "") +
+        self.log(f"Starting {mode_cls.name}" + (f" {action.lower()}" if action else "") +
+                 (f" ({option})" if option else "") +
                  f" in {START_DELAY}s - click into Roblox now")
 
         def work():
@@ -302,9 +355,17 @@ class App:
             lbl.config(cursor="arrow" if on else "hand2")
             if name != self.current.name:
                 lbl.config(fg=C["faint"] if on else C["muted"])
+        for b in self.action_btns.values():
+            b.config(cursor="arrow" if on else "hand2")
         if self.option_widget is not None:
-            self.option_widget.config(state="disabled" if on else
-                                      ("readonly" if isinstance(self.option_widget, ttk.Combobox) else "normal"))
+            if on:
+                self.option_widget.config(state="disabled")
+            elif isinstance(self.option_widget, ttk.Combobox):
+                editable = self.current.option_kind == "farms" and self.action_var.get() == "Record"
+                self.option_widget.config(state="normal" if editable else "readonly")
+                self._load_options()  # pick up a recording that was just saved
+            else:
+                self.option_widget.config(state="normal")
         if on:
             self._set_status("Starting…", C["orange"])
         else:
@@ -323,7 +384,7 @@ class App:
         stamp, msg = (m.group(1), m.group(2)) if m else (time.strftime("%H:%M:%S"), line)
         if tag is None:
             low = msg.lower()
-            if any(k in low for k in ("raids completed", "confirmed retry", "saved ")):
+            if any(k in low for k in ("raids completed", "confirmed retry", "saved ", "loop ")):
                 tag = "good"
             elif any(k in low for k in ("stopped:", "error", "gave up", "couldn't")):
                 tag = "bad"
@@ -334,6 +395,9 @@ class App:
         self.text.insert("end", msg + "\n", tag or ())
         self.text.see("end")
         self.text.config(state="disabled")
+        loop = re.search(r"Loop (\d+) done", msg)
+        if loop:
+            self.raids_lbl.config(text=f"✓ {loop.group(1)} loop{'s' if loop.group(1) != '1' else ''}")
         done = re.search(r"Raids completed: (\d+)", msg)
         if done:
             self.raids_lbl.config(text=f"✓ {done.group(1)} raid{'s' if done.group(1) != '1' else ''}")

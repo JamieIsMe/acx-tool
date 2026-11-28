@@ -36,7 +36,7 @@ class RecordRouteMode(Mode):
     name = "Record Route"
     description = ("Play a raid yourself to record the route. Press Start once you've spawned, "
                    "F6 when you stop in each room, F8 to save. Stage changes are marked automatically.")
-    order = 3
+    order = 4
     option_kind = "text"
     option_label = "Map name"
 
