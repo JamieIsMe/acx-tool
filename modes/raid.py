@@ -76,15 +76,21 @@ def search_pattern(step_sec, n):
 @register
 class RaidMode(Mode):
     name = "Raid"
-    description = "Pick an available map, replay its recorded route, fight using the HUD counter, replay."
+    description = ("Replays a recorded route: clears every room, picks cards, beats the boss, "
+                   "then hits Retry and goes again. Start it in the raid lobby, at spawn, or on the results screen.")
     config_key = "raid"
+    order = 1
+    option_kind = "routes"
+    option_label = "Route"
 
     def run(self, ctx):
         s = self.settings(ctx)
         img = s["images"]
         maps = s["maps"]
-        if ctx.option and ctx.option in maps:
-            maps = {ctx.option: maps[ctx.option]}
+        if ctx.option:
+            # The route picked in the app. Routes not listed in config.json still work
+            # (they just can't be picked from the raid lobby menu).
+            maps = {ctx.option: maps.get(ctx.option, {"route": f"{ctx.option}.json", "select_image": None})}
         self.hud = HUD(ctx)
         self.raids = 0
         self._auto_checked = 0.0

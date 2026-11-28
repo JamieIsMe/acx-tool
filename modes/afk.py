@@ -10,8 +10,13 @@ from . import Mode, register
 @register
 class AFKMode(Mode):
     name = "AFK"
-    description = "Click the game at random intervals to avoid the idle kick."
+    description = "Clicks the game every so often so Roblox doesn't kick you for being idle."
     config_key = "afk"
+    order = 2
+
+    def info(self, config):
+        a = config.get("afk", {})
+        return f"Clicks every {a.get('interval_min_sec', 60)}-{a.get('interval_max_sec', 300)} seconds (change in config.json)"
 
     def run(self, ctx):
         s = self.settings(ctx)

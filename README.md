@@ -1,13 +1,15 @@
 # acx-tool
 
-A small always-on-top window for automating Anime Champions X: pick a mode, then press Start or Stop.
+A small always-on-top window for automating Anime Champions X. Pick a mode tab, set its option, then press Start.
 
 ## Install (Windows)
 ```
 pip install -r requirements.txt
 python main.py
 ```
-Pick a mode and press **Start**. You then have 5 seconds to click into Roblox.
+Pick a mode from the **tabs** at the top and press **Start**. You then have 5 seconds to click into Roblox (the
+status shows a countdown). The activity log shows what it's doing: green for wins, orange for retries and
+warnings, red for errors.
 To stop: press **F8**, press the Stop button, or move the mouse into a screen corner.
 
 ## Modes
@@ -31,13 +33,14 @@ These match only if the game is the same size on screen as in those screenshots.
 take a full screenshot with the app's **Screenshot** button and re-crop that image.
 
 **Not needed yet:** the lobby images (`open_raids.png`, `start_raid.png`, `map*_button.png`). Because Raid mode
-loops with **Retry**, you can start the first raid yourself. Type the map name in Option and press Start
+loops with **Retry**, you can start the first raid yourself. Pick the route in the Raid tab and press Start
 once you've spawned, or press Start on the end screen.
 
 ### 2. Record a route for each map
 A raid is **Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss**. You record the whole thing in one go:
 
-1. Select **Record Route** and type the map name exactly as in config (e.g. `Marines` or `Curse City`) into **Option**.
+1. Open the **Record Route** tab and type the map name (e.g. `Marines` or `Curse City`) into **Map name**.
+   It's saved as `routes/<name>.json` and then appears in the Raid tab's **Route** dropdown.
 2. Join that raid. Once you've spawned, press **Start** and click back into Roblox.
 3. Play normally with **W A S D** only. **Don't rotate the camera**, because the replay depends on the camera
    facing the same way it did when you recorded.
@@ -71,7 +74,8 @@ Raid mode uses that image to know a room is clear. If the enemies number stops c
 in, and walks back once the room is clear. You can tune all of this in `config.json` → `raid.fight`.
 
 ### 4. Run
-Select **Raid**, type the map name in **Option**, and press **Start** when you've just spawned in Stage 1, or
+Open the **Raid** tab, pick your route from the **Route** dropdown (↻ refreshes the list after recording a
+new one), and press **Start** when you've just spawned in Stage 1, or
 while the end screen is showing. Each run then goes:
 
 Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss → **Results** (button on the left) →
@@ -91,6 +95,9 @@ class MyMode(Mode):
     name = "My Mode"
     description = "What it does."
     config_key = "my_mode"          # optional section in config.json
+    order = 4                       # tab position
+    option_kind = "text"            # None, "text" (text box) or "routes" (route dropdown)
+    option_label = "Target"         # label next to the box; the value arrives as ctx.option
 
     def run(self, ctx):
         while not ctx.stopped:

@@ -1,10 +1,11 @@
-"""ACX Tool - small window to pick a mode, start/stop it, and watch the log.
+"""ACX Tool - pick a mode tab, set its option, press Start.
 
 Run:  python main.py
-Stop: Stop button, the hotkey (F8 by default), or mouse into a screen corner.
+Stop: Stop button, the hotkey (F8 by default), or move the mouse into a screen corner.
 """
 
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -12,10 +13,51 @@ from tkinter import ttk
 
 from pynput import keyboard
 
-from core import Context, capture_screenshot, load_config
+from core import ROUTES_DIR, Context, capture_screenshot, load_config
 from modes import MODES
 
 START_DELAY = 5  # seconds to click into Roblox after pressing Start
+
+# ---- look ---------------------------------------------------------------------
+C = {
+    "bg": "#101219",
+    "panel": "#191c26",
+    "field": "#232735",
+    "border": "#2d3244",
+    "text": "#e9eaf2",
+    "muted": "#868ba3",
+    "faint": "#5a5f75",
+    "accent": "#7c5cff",
+    "accent_hi": "#9479ff",
+    "green": "#3ddc84",
+    "red": "#ff5c6c",
+    "red_hi": "#ff7a87",
+    "orange": "#ffb547",
+    "log": "#0c0e14",
+}
+FONT = "Segoe UI"
+MONO = "Consolas"
+
+
+def f(size, weight="normal"):
+    return (FONT, size, weight)
+
+
+class FlatButton(tk.Label):
+    """A flat, coloured button with hover and disabled states (tk.Button can't be styled well on Windows)."""
+
+    def __init__(self, parent, text, command, bg, hover, fg="#ffffff", size=11, padx=18, pady=8, bold=True):
+        super().__init__(parent, text=text, bg=bg, fg=fg, font=f(size, "bold" if bold else "normal"),
+                         padx=padx, pady=pady, cursor="hand2")
+        self.command, self.colours, self.enabled = command, (bg, hover, fg), True
+        self.bind("<Enter>", lambda e: self.enabled and self.config(bg=hover))
+        self.bind("<Leave>", lambda e: self.enabled and self.config(bg=bg))
+        self.bind("<Button-1>", lambda e: self.enabled and self.command())
+
+    def set_enabled(self, on):
+        bg, _, fg = self.colours
+        self.enabled = on
+        self.config(bg=bg if on else C["field"], fg=fg if on else C["faint"], cursor="hand2" if on else "arrow")
 
 
 class App:
@@ -24,92 +66,310 @@ class App:
         self.ctx = None
         self.worker = None
         self.logq = queue.Queue()
+        self.events = queue.Queue()  # thread-safe requests from the hotkey listener
+        self.modes = sorted(MODES.values(), key=lambda m: (m.order, m.name))
+        self.current = self.modes[0]
+        self.option_values = {}  # remembered option per mode while the app is open
+        self.countdown_until = None
+
         root.title("ACX Tool")
+        root.configure(bg=C["bg"])
+        root.geometry("600x550")
+        root.minsize(520, 440)
         root.attributes("-topmost", True)
+        self._style()
 
-        top = ttk.Frame(root, padding=8)
-        top.pack(fill="x")
-        ttk.Label(top, text="Mode:").pack(side="left")
-        self.mode_var = tk.StringVar(value=next(iter(MODES)))
-        box = ttk.Combobox(top, textvariable=self.mode_var, values=list(MODES), state="readonly", width=12)
-        box.pack(side="left", padx=4)
-        box.bind("<<ComboboxSelected>>", lambda e: self.show_desc())
-        self.start_btn = ttk.Button(top, text="Start", command=self.start)
-        self.start_btn.pack(side="left", padx=4)
-        self.stop_btn = ttk.Button(top, text="Stop", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left")
-        ttk.Button(top, text="Screenshot", command=self.screenshot).pack(side="right")
+        self._header()
+        self._tabs()
+        self.card = tk.Frame(root, bg=C["panel"], highlightthickness=1, highlightbackground=C["border"])
+        self.card.pack(fill="x", padx=18, pady=(0, 12))
+        self._controls()
+        self._log_area()
+        self._footer()
 
-        opt = ttk.Frame(root, padding=(8, 0))
-        opt.pack(fill="x")
-        ttk.Label(opt, text="Option:").pack(side="left")
-        self.option_var = tk.StringVar()
-        ttk.Entry(opt, textvariable=self.option_var, width=30).pack(side="left", padx=4)
-        ttk.Label(opt, text="(map name for Record Route / Raid)", foreground="gray").pack(side="left")
-
-        self.desc = ttk.Label(root, padding=(8, 0), foreground="gray")
-        self.desc.pack(fill="x")
-        self.status = ttk.Label(root, text="Idle", padding=(8, 2))
-        self.status.pack(fill="x")
-
-        self.text = tk.Text(root, height=14, width=60, state="disabled")
-        self.text.pack(fill="both", expand=True, padx=8, pady=8)
-
-        self.show_desc()
+        self.select_mode(self.current)
         hotkey = load_config().get("stop_hotkey", "f8")
-        keyboard.GlobalHotKeys({f"<{hotkey}>": lambda: self.root.after(0, self.stop)}).start()
-        self.root.after(100, self.drain_log)
+        keyboard.GlobalHotKeys({f"<{hotkey}>": lambda: self.events.put("stop")}).start()
+        self.root.after(100, self.tick)
 
-    def show_desc(self):
-        self.desc.config(text=MODES[self.mode_var.get()].description)
+    # ---- styling for the few ttk widgets we use -----------------------------------
+    def _style(self):
+        s = ttk.Style(self.root)
+        s.theme_use("clam")
+        s.configure("Dark.TCombobox", fieldbackground=C["field"], background=C["field"], foreground=C["text"],
+                    arrowcolor=C["text"], bordercolor=C["border"], lightcolor=C["field"], darkcolor=C["field"],
+                    padding=6, selectbackground=C["field"], selectforeground=C["text"])
+        s.map("Dark.TCombobox", fieldbackground=[("readonly", C["field"]), ("disabled", C["panel"])],
+              foreground=[("disabled", C["faint"])], arrowcolor=[("disabled", C["faint"])])
+        self.root.option_add("*TCombobox*Listbox.background", C["field"])
+        self.root.option_add("*TCombobox*Listbox.foreground", C["text"])
+        self.root.option_add("*TCombobox*Listbox.selectBackground", C["accent"])
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        self.root.option_add("*TCombobox*Listbox.font", f(10))
+        s.configure("Dark.Vertical.TScrollbar", background=C["field"], troughcolor=C["log"], bordercolor=C["log"],
+                    arrowcolor=C["muted"], lightcolor=C["field"], darkcolor=C["field"])
 
-    def log(self, line):
-        self.logq.put(line)
+    # ---- layout ----------------------------------------------------------------------
+    def _header(self):
+        h = tk.Frame(self.root, bg=C["bg"])
+        h.pack(fill="x", padx=18, pady=(16, 10))
+        tk.Label(h, text="◆", bg=C["bg"], fg=C["accent"], font=f(20, "bold")).pack(side="left")
+        titles = tk.Frame(h, bg=C["bg"])
+        titles.pack(side="left", padx=(8, 0))
+        tk.Label(titles, text="ACX Tool", bg=C["bg"], fg=C["text"], font=f(17, "bold")).pack(anchor="w")
+        tk.Label(titles, text="Anime Champions X helper", bg=C["bg"], fg=C["muted"], font=f(9)).pack(anchor="w")
+        self.shot_btn = FlatButton(h, "Screenshot", self.screenshot, C["field"], C["border"], fg=C["text"],
+                                   size=9, padx=12, pady=6, bold=False)
+        self.shot_btn.pack(side="right")
 
-    def drain_log(self):
-        while not self.logq.empty():
-            self.text.config(state="normal")
-            self.text.insert("end", self.logq.get() + "\n")
-            self.text.see("end")
-            self.text.config(state="disabled")
-        if self.worker and not self.worker.is_alive():
-            self.finished()
-        self.root.after(100, self.drain_log)
+    def _tabs(self):
+        bar = tk.Frame(self.root, bg=C["bg"])
+        bar.pack(fill="x", padx=18)
+        self.tab_widgets = {}
+        for mode in self.modes:
+            wrap = tk.Frame(bar, bg=C["bg"])
+            wrap.pack(side="left", padx=(0, 6))
+            lbl = tk.Label(wrap, text=mode.name, bg=C["bg"], fg=C["muted"], font=f(11, "bold"),
+                           padx=14, pady=8, cursor="hand2")
+            lbl.pack()
+            line = tk.Frame(wrap, bg=C["bg"], height=3)
+            line.pack(fill="x")
+            lbl.bind("<Button-1>", lambda e, m=mode: self.select_mode(m))
+            lbl.bind("<Enter>", lambda e, m=mode: self._tab_hover(m, True))
+            lbl.bind("<Leave>", lambda e, m=mode: self._tab_hover(m, False))
+            self.tab_widgets[mode.name] = (lbl, line)
+        tk.Frame(self.root, bg=C["border"], height=1).pack(fill="x", padx=18, pady=(0, 14))
+
+    def _controls(self):
+        row = tk.Frame(self.root, bg=C["bg"])
+        row.pack(fill="x", padx=18, pady=(0, 12))
+        self.start_btn = FlatButton(row, "▶  Start", self.start, C["accent"], C["accent_hi"])
+        self.start_btn.pack(side="left")
+        self.stop_btn = FlatButton(row, "■  Stop", self.stop, C["red"], C["red_hi"])
+        self.stop_btn.pack(side="left", padx=(8, 0))
+
+        status = tk.Frame(row, bg=C["bg"])
+        status.pack(side="right")
+        self.raids_lbl = tk.Label(status, text="", bg=C["bg"], fg=C["green"], font=f(10, "bold"))
+        self.raids_lbl.pack(side="right", padx=(12, 0))
+        self.status_lbl = tk.Label(status, text="Idle", bg=C["bg"], fg=C["muted"], font=f(10, "bold"))
+        self.status_lbl.pack(side="right")
+        self.dot = tk.Label(status, text="●", bg=C["bg"], fg=C["faint"], font=f(11))
+        self.dot.pack(side="right", padx=(0, 6))
+
+    def _log_area(self):
+        head = tk.Frame(self.root, bg=C["bg"])
+        head.pack(fill="x", padx=18)
+        tk.Label(head, text="ACTIVITY", bg=C["bg"], fg=C["muted"], font=f(9, "bold")).pack(side="left")
+        clear = tk.Label(head, text="Clear", bg=C["bg"], fg=C["faint"], font=f(9), cursor="hand2")
+        clear.pack(side="right")
+        clear.bind("<Button-1>", lambda e: self._clear_log())
+        clear.bind("<Enter>", lambda e: clear.config(fg=C["text"]))
+        clear.bind("<Leave>", lambda e: clear.config(fg=C["faint"]))
+
+        box = tk.Frame(self.root, bg=C["log"], highlightthickness=1, highlightbackground=C["border"])
+        box.pack(fill="both", expand=True, padx=18, pady=(6, 8))
+        self.text = tk.Text(box, height=8, bg=C["log"], fg=C["text"], font=(MONO, 10), relief="flat", bd=0,
+                            padx=10, pady=8, wrap="word", state="disabled", insertbackground=C["text"],
+                            selectbackground=C["accent"])
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.text.yview, style="Dark.Vertical.TScrollbar")
+        self.text.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.text.pack(side="left", fill="both", expand=True)
+        for tag, colour in (("time", C["faint"]), ("good", C["green"]), ("warn", C["orange"]), ("bad", C["red"])):
+            self.text.tag_configure(tag, foreground=colour)
+
+    def _footer(self):
+        hotkey = load_config().get("stop_hotkey", "f8").upper()
+        tk.Label(self.root, text=f"{hotkey} stops   ·   move the mouse into a screen corner to abort",
+                 bg=C["bg"], fg=C["faint"], font=f(9)).pack(pady=(0, 10))
+
+    # ---- tabs & option panel ----------------------------------------------------------
+    def _tab_hover(self, mode, on):
+        if mode is not self.current and not self.running():
+            self.tab_widgets[mode.name][0].config(fg=C["text"] if on else C["muted"])
+
+    def select_mode(self, mode):
+        if self.running():
+            return
+        self._remember_option()
+        self.current = mode
+        for name, (lbl, line) in self.tab_widgets.items():
+            on = name == mode.name
+            lbl.config(fg=C["text"] if on else C["muted"])
+            line.config(bg=C["accent"] if on else C["bg"])
+        self._build_card()
+
+    def _build_card(self):
+        for w in self.card.winfo_children():
+            w.destroy()
+        mode = self.current
+        inner = tk.Frame(self.card, bg=C["panel"])
+        inner.pack(fill="x", padx=16, pady=14)
+        tk.Label(inner, text=mode.name, bg=C["panel"], fg=C["text"], font=f(13, "bold")).pack(anchor="w")
+        tk.Label(inner, text=mode.description, bg=C["panel"], fg=C["muted"], font=f(10),
+                 wraplength=520, justify="left").pack(anchor="w", pady=(4, 0))
+        try:
+            extra = mode().info(load_config())
+        except Exception:
+            extra = ""
+        if extra:
+            tk.Label(inner, text=extra, bg=C["panel"], fg=C["faint"], font=f(9)).pack(anchor="w", pady=(6, 0))
+
+        self.option_var = tk.StringVar(value=self.option_values.get(mode.name, ""))
+        self.option_widget = None
+        if mode.option_kind in ("text", "routes"):
+            row = tk.Frame(inner, bg=C["panel"])
+            row.pack(fill="x", pady=(12, 0))
+            tk.Label(row, text=mode.option_label or "Option", bg=C["panel"], fg=C["text"],
+                     font=f(10, "bold"), width=10, anchor="w").pack(side="left")
+            if mode.option_kind == "text":
+                self.option_widget = tk.Entry(row, textvariable=self.option_var, bg=C["field"], fg=C["text"],
+                                              insertbackground=C["text"], relief="flat", font=f(10),
+                                              highlightthickness=1, highlightbackground=C["border"],
+                                              highlightcolor=C["accent"])
+                self.option_widget.pack(side="left", fill="x", expand=True, ipady=6)
+            else:
+                self.option_widget = ttk.Combobox(row, textvariable=self.option_var, state="readonly",
+                                                  style="Dark.TCombobox", font=f(10))
+                self.option_widget.pack(side="left", fill="x", expand=True)
+                refresh = FlatButton(row, "↻", self._load_routes, C["field"], C["border"], fg=C["text"],
+                                     size=11, padx=10, pady=4)
+                refresh.pack(side="left", padx=(6, 0))
+                self._load_routes()
+
+    def _load_routes(self):
+        routes = sorted(p.stem for p in ROUTES_DIR.glob("*.json")) if ROUTES_DIR.exists() else []
+        if not isinstance(self.option_widget, ttk.Combobox):
+            return
+        self.option_widget["values"] = routes
+        if self.option_var.get() not in routes:
+            self.option_var.set(routes[0] if routes else "")
+        if not routes:
+            self.log("No recorded routes yet: use the Record Route tab first.")
+
+    def _remember_option(self):
+        if getattr(self, "option_var", None) is not None:
+            self.option_values[self.current.name] = self.option_var.get()
+
+    # ---- run / stop -----------------------------------------------------------------------
+    def running(self):
+        return self.worker is not None
 
     def start(self):
-        mode = MODES[self.mode_var.get()]()
-        self.ctx = Context(load_config(), self.log, self.option_var.get())  # reload config each start
-        self.start_btn.config(state="disabled")
-        self.stop_btn.config(state="normal")
-        self.status.config(text=f"Running: {mode.name} (starting in {START_DELAY}s; click into Roblox)")
+        if self.running():
+            return
+        mode_cls = self.current
+        option = self.option_var.get().strip() if self.option_widget is not None else ""
+        if mode_cls.option_kind == "routes" and not option:
+            self.log("Pick a route first (record one in the Record Route tab).", tag="warn")
+            return
+        if mode_cls.option_kind == "text" and not option:
+            self.log(f"Enter a {mode_cls.option_label.lower() or 'value'} first.", tag="warn")
+            return
+        self._remember_option()
+        self.ctx = Context(load_config(), self.log, option)  # config is re-read every start
+        self.raids_lbl.config(text="")
+        self._set_running_ui(True)
+        self.countdown_until = time.time() + START_DELAY
+        self.log(f"Starting {mode_cls.name}" + (f" ({option})" if option else "") +
+                 f" in {START_DELAY}s - click into Roblox now")
 
         def work():
             try:
                 if self.ctx.sleep(START_DELAY, exact=True):
-                    mode.run(self.ctx)
-            except Exception as e:  # includes pyautogui FailSafeException
-                self.log(f"Stopped: {type(e).__name__}: {e}")
+                    self.countdown_until = None
+                    mode_cls().run(self.ctx)
+            except Exception as e:  # includes pyautogui's FailSafeException (mouse in a corner)
+                self.log(f"Stopped: {type(e).__name__}: {e}", tag="bad")
 
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
 
     def stop(self):
-        if self.ctx:
+        if self.ctx and self.running():
             self.ctx.stop()
-            self.status.config(text="Stopping...")
+            self._set_status("Stopping…", C["orange"])
 
     def finished(self):
         self.worker = None
-        self.start_btn.config(state="normal")
-        self.stop_btn.config(state="disabled")
-        self.status.config(text="Idle")
+        self.countdown_until = None
+        self._set_running_ui(False)
+
+    def _set_running_ui(self, on):
+        self.start_btn.set_enabled(not on)
+        self.stop_btn.set_enabled(on)
+        self.shot_btn.set_enabled(not on)
+        for name, (lbl, _) in self.tab_widgets.items():
+            lbl.config(cursor="arrow" if on else "hand2")
+            if name != self.current.name:
+                lbl.config(fg=C["faint"] if on else C["muted"])
+        if self.option_widget is not None:
+            self.option_widget.config(state="disabled" if on else
+                                      ("readonly" if isinstance(self.option_widget, ttk.Combobox) else "normal"))
+        if on:
+            self._set_status("Starting…", C["orange"])
+        else:
+            self._set_status("Idle", C["muted"], C["faint"])
+
+    def _set_status(self, text, colour, dot=None):
+        self.status_lbl.config(text=text, fg=colour)
+        self.dot.config(fg=dot or colour)
+
+    # ---- log ----------------------------------------------------------------------------------
+    def log(self, line, tag=None):
+        self.logq.put((line, tag))
+
+    def _write(self, line, tag):
+        m = re.match(r"^(\d\d:\d\d:\d\d)\s+(.*)$", line)
+        stamp, msg = (m.group(1), m.group(2)) if m else (time.strftime("%H:%M:%S"), line)
+        if tag is None:
+            low = msg.lower()
+            if any(k in low for k in ("raids completed", "confirmed retry", "saved ")):
+                tag = "good"
+            elif any(k in low for k in ("stopped:", "error", "gave up", "couldn't")):
+                tag = "bad"
+            elif any(k in low for k in ("didn't register", "warning", "timed out", "not found", "searching")):
+                tag = "warn"
+        self.text.config(state="normal")
+        self.text.insert("end", stamp + "  ", "time")
+        self.text.insert("end", msg + "\n", tag or ())
+        self.text.see("end")
+        self.text.config(state="disabled")
+        done = re.search(r"Raids completed: (\d+)", msg)
+        if done:
+            self.raids_lbl.config(text=f"✓ {done.group(1)} raid{'s' if done.group(1) != '1' else ''}")
+
+    def _clear_log(self):
+        self.text.config(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.config(state="disabled")
+
+    # ---- main loop ----------------------------------------------------------------------------
+    def tick(self):
+        while not self.events.empty():
+            if self.events.get() == "stop":
+                self.stop()
+        while not self.logq.empty():
+            self._write(*self.logq.get())
+        if self.running():
+            if not self.worker.is_alive():
+                self.finished()
+            elif self.ctx.stopped:
+                self._set_status("Stopping…", C["orange"])
+            elif self.countdown_until:
+                left = max(0, int(self.countdown_until - time.time() + 0.99))
+                self._set_status(f"Starting in {left}s…", C["orange"])
+            else:
+                self._set_status(f"Running {self.current.name}", C["green"])
+        self.root.after(100, self.tick)
 
     def screenshot(self):
+        if self.running():
+            return
         name = time.strftime("shot_%H%M%S")
-        self.log("Screenshot in 3s; switch to the game")
-        threading.Thread(
-            target=lambda: self.log(f"Saved {capture_screenshot(name)}"), daemon=True
-        ).start()
+        self.log("Screenshot in 3s - switch to the game")
+        threading.Thread(target=lambda: self.log(f"Saved {capture_screenshot(name)}"), daemon=True).start()
 
 
 if __name__ == "__main__":
