@@ -18,7 +18,6 @@ To stop: press **F8**, press the Stop button, or move the mouse into a screen co
 | **AFK** | Clicks every 1–5 min (random) so Roblox doesn't kick you for idling. |
 | **Record Route** | You play a raid once; it records your W/A/S/D movement for that map. |
 | **Raid** | Picks an available map, replays its route, fights at each room, chases enemies, then replays. |
-| **HUD Test** | Checks that the raid HUD (enemies left, room 1/4) is being read and saves samples of the counter. |
 
 ## Setting up Raid mode (one-time)
 
@@ -66,8 +65,8 @@ crop more as you see them. If none of your listed cards is offered, it picks by 
 
 ### 3. The "0 enemies" image
 `images/hud_enemies_zero.png` is already included, cropped from your boss-stage screenshot. If rooms aren't
-being detected as clear, run **HUD Test** in a raid: it saves a crop to `images/hud_samples/` each time
-the number changes. Copy the one showing 0 over `hud_enemies_zero.png`.
+being detected as clear, take a **Screenshot** with the app in a cleared room, crop the "0" next to the
+skull, and save it over `hud_enemies_zero.png`.
 
 Raid mode uses that image to know a room is clear. If the enemies number stops changing for 6 seconds
 (`stall_seconds`), it assumes enemies are out of range. It then walks a small expanding square to pull them
