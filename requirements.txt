@@ -1,0 +1,6 @@
+pyautogui
+pydirectinput; sys_platform == "win32"
+opencv-python
+pillow
+pynput
+numpy

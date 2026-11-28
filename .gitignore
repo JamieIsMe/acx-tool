@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+helper_log.txt
+images/*_full.png
+images/debug_*.png
+images/hud_samples/*
+!images/hud_samples/.keep

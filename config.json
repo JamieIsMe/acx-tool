@@ -1,0 +1,108 @@
+{
+  "match_confidence": 0.8,
+  "human_jitter": 0.25,
+  "log_file": "helper_log.txt",
+  "stop_hotkey": "f8",
+  "afk": {
+    "interval_min_sec": 60,
+    "interval_max_sec": 300,
+    "click_position": "current",
+    "extra_key": null
+  },
+  "hud": {
+    "enemies_icon": "hud_skull.png",
+    "room_icon": "hud_room_icon.png",
+    "enemies_zero": "hud_enemies_zero.png",
+    "enemies_width": 2.4,
+    "room_width": 2.8,
+    "change_threshold": 6,
+    "zero_confidence": 0.9
+  },
+  "raid": {
+    "maps": {
+      "Marines": {
+        "select_image": "map_marines.png",
+        "route": "Marines.json"
+      },
+      "Curse City": {
+        "select_image": "map_curse_city.png",
+        "route": "Curse City.json"
+      },
+      "Map 3": {
+        "select_image": "map3_button.png",
+        "route": "Map 3.json"
+      },
+      "Map 4": {
+        "select_image": "map4_button.png",
+        "route": "Map 4.json"
+      }
+    },
+    "images": {
+      "open_raids": "open_raids.png",
+      "start_raid": "start_raid.png",
+      "confirm": "confirm.png",
+      "chest_prompt": "chest_prompt.png",
+      "items_obtained": "items_obtained.png",
+      "click_continue": "click_continue.png",
+      "raid_completed": "raid_completed.png",
+      "retry": "retry.png",
+      "retry_confirm": "retry_confirm.png",
+      "return": "return.png",
+      "key_prompt": "key_prompt.png",
+      "retry_title": "retry_title.png"
+    },
+    "fight": {
+      "min_seconds": 2,
+      "max_seconds": 120,
+      "stall_seconds": 6,
+      "search_step_sec": 0.5,
+      "search_pause_sec": 2,
+      "max_search_steps": 10,
+      "boss_spawn_wait_sec": 20
+    },
+    "cards": {
+      "title_image": "card_title.png",
+      "priority": [
+        "Elemental Fury",
+        "Steady Footing",
+        "Shackles"
+      ],
+      "fallback": "middle",
+      "confirm_image": "next_stage.png",
+      "slot_dx": [
+        -1.51,
+        0,
+        1.51
+      ],
+      "slot_dy": 1.19
+    },
+    "end": {
+      "deadzone_px": 50,
+      "step_sec": 0.25,
+      "search_step_sec": 0.5,
+      "open_wait_sec": 3,
+      "max_seconds": 150,
+      "player_offset": [
+        0,
+        0
+      ],
+      "away_from_big_chest": "d",
+      "confirm_dx": 0.6,
+      "confirm_dy": 0.79
+    },
+    "stage_timeout_sec": 30,
+    "raid_timeout_sec": 900,
+    "auto_attack": {
+      "off_image": "auto_off.png",
+      "on_image": "auto_on.png",
+      "key": "t",
+      "check_every_sec": 10,
+      "match_confidence": 0.85,
+      "sword_brightness_on": 205,
+      "ring_glow_on": 0.15,
+      "min_sword_brightness": 110
+    },
+    "stages_per_raid": 3,
+    "reuse_first_stage": true
+  }
+}
