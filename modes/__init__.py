@@ -41,13 +41,11 @@ def register(cls):
     return cls
 
 
-# Auto-import every module in this package so @register runs.
-for _m in pkgutil.iter_modules(__path__):
-    importlib.import_module(f"{__name__}.{_m.name}")
+# The built-in modes, imported by name so PyInstaller (which reads imports to decide what to
+# bundle) includes them in the .exe. Keep these after Mode/register above: the modes import them.
+from . import afk, raid, record_route  # noqa: E402,F401
 
-# Inside a packaged .exe the folder scan above can come up empty, so import the built-in modes directly.
-for _name in ("raid", "afk", "record_route"):
-    try:
-        importlib.import_module(f"{__name__}.{_name}")
-    except ImportError:
-        pass
+# Any extra mode files dropped into this folder (when running from source).
+for _m in pkgutil.iter_modules(__path__):
+    if f"{__name__}.{_m.name}" not in __import__("sys").modules:
+        importlib.import_module(f"{__name__}.{_m.name}")

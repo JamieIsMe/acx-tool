@@ -68,6 +68,8 @@ class App:
         self.logq = queue.Queue()
         self.events = queue.Queue()  # thread-safe requests from the hotkey listener
         self.modes = sorted(MODES.values(), key=lambda m: (m.order, m.name))
+        if not self.modes:
+            raise RuntimeError("No modes found - the modes folder is missing from this build.")
         self.current = self.modes[0]
         self.option_values = {}  # remembered option per mode while the app is open
         self.countdown_until = None
