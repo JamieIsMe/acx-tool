@@ -18,7 +18,11 @@ if platform.system() == "Windows":
 import numpy as np
 import pyautogui
 
-ROOT = Path(__file__).parent
+import sys
+
+# Where config.json, images/ and routes/ live: next to the .exe when packaged with PyInstaller
+# (a one-file .exe runs from a temporary folder that's deleted on exit), otherwise next to this file.
+ROOT = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 CONFIG_PATH = ROOT / "config.json"
 ROUTES_DIR = ROOT / "routes"
 OPPOSITE = {"w": "s", "s": "w", "a": "d", "d": "a"}

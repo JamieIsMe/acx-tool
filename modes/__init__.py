@@ -44,3 +44,10 @@ def register(cls):
 # Auto-import every module in this package so @register runs.
 for _m in pkgutil.iter_modules(__path__):
     importlib.import_module(f"{__name__}.{_m.name}")
+
+# Inside a packaged .exe the folder scan above can come up empty, so import the built-in modes directly.
+for _name in ("raid", "afk", "record_route"):
+    try:
+        importlib.import_module(f"{__name__}.{_name}")
+    except ImportError:
+        pass

@@ -2,7 +2,23 @@
 
 A small always-on-top window for automating Anime Champions X. Pick a mode tab, set its option, then press Start.
 
-## Install (Windows)
+## Download (no Python needed)
+Grab the latest `ACX-Tool-vX.Y.Z.zip` from the [Releases](../../releases) page, unzip it anywhere and run
+**ACX-Tool.exe**. Keep `config.json`, `images/` and `routes/` next to the `.exe`: that's where it reads its
+settings and saves your recorded routes.
+
+Windows may show "Windows protected your PC" the first time, because the `.exe` isn't code-signed. Click
+**More info -> Run anyway**. Some antivirus tools also flag apps that simulate key presses; that's a false positive.
+
+### Making a release (maintainers)
+Push a version tag and GitHub builds the `.exe` and publishes the release automatically:
+```
+git tag v1.0.0
+git push origin v1.0.0
+```
+To build it on your own PC instead, run `build.bat` (output in `dist\ACX-Tool\`).
+
+## Run from source (Windows)
 ```
 pip install -r requirements.txt
 python main.py

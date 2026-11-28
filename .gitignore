@@ -3,3 +3,8 @@ __pycache__/
 helper_log.txt
 images/*_full.png
 images/debug_*.png
+build/
+dist/
+package/
+*.spec
+images/unranked_cards/
