@@ -1,7 +1,7 @@
 """ACX Tool - pick a mode tab, set its option, press Start.
 
 Run:  python main.py
-Stop: Stop button, the hotkey (F8 by default), or move the mouse into a screen corner.
+Stop: Stop button or the hotkey (F8 by default).
 """
 
 import queue
@@ -13,7 +13,7 @@ from tkinter import ttk
 
 from pynput import keyboard
 
-from core import ROUTES_DIR, Context, capture_screenshot, load_config
+from core import ROUTES_DIR, Context, load_config
 from modes import MODES
 
 START_DELAY = 5  # seconds to click into Roblox after pressing Start
@@ -120,9 +120,6 @@ class App:
         titles.pack(side="left", padx=(8, 0))
         tk.Label(titles, text="ACX Tool", bg=C["bg"], fg=C["text"], font=f(17, "bold")).pack(anchor="w")
         tk.Label(titles, text="Anime Champions X helper", bg=C["bg"], fg=C["muted"], font=f(9)).pack(anchor="w")
-        self.shot_btn = FlatButton(h, "Screenshot", self.screenshot, C["field"], C["border"], fg=C["text"],
-                                   size=9, padx=12, pady=6, bold=False)
-        self.shot_btn.pack(side="right")
 
     def _tabs(self):
         bar = tk.Frame(self.root, bg=C["bg"])
@@ -183,7 +180,7 @@ class App:
 
     def _footer(self):
         hotkey = load_config().get("stop_hotkey", "f8").upper()
-        tk.Label(self.root, text=f"{hotkey} stops   ·   move the mouse into a screen corner to abort",
+        tk.Label(self.root, text=f"Press {hotkey} to stop at any time",
                  bg=C["bg"], fg=C["faint"], font=f(9)).pack(pady=(0, 10))
 
     # ---- tabs & option panel ----------------------------------------------------------
@@ -282,7 +279,7 @@ class App:
                 if self.ctx.sleep(START_DELAY, exact=True):
                     self.countdown_until = None
                     mode_cls().run(self.ctx)
-            except Exception as e:  # includes pyautogui's FailSafeException (mouse in a corner)
+            except Exception as e:
                 self.log(f"Stopped: {type(e).__name__}: {e}", tag="bad")
 
         self.worker = threading.Thread(target=work, daemon=True)
@@ -301,7 +298,6 @@ class App:
     def _set_running_ui(self, on):
         self.start_btn.set_enabled(not on)
         self.stop_btn.set_enabled(on)
-        self.shot_btn.set_enabled(not on)
         for name, (lbl, _) in self.tab_widgets.items():
             lbl.config(cursor="arrow" if on else "hand2")
             if name != self.current.name:
@@ -365,13 +361,6 @@ class App:
             else:
                 self._set_status(f"Running {self.current.name}", C["green"])
         self.root.after(100, self.tick)
-
-    def screenshot(self):
-        if self.running():
-            return
-        name = time.strftime("shot_%H%M%S")
-        self.log("Screenshot in 3s - switch to the game")
-        threading.Thread(target=lambda: self.log(f"Saved {capture_screenshot(name)}"), daemon=True).start()
 
 
 if __name__ == "__main__":

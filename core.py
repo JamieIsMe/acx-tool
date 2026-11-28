@@ -27,7 +27,7 @@ CONFIG_PATH = ROOT / "config.json"
 ROUTES_DIR = ROOT / "routes"
 OPPOSITE = {"w": "s", "s": "w", "a": "d", "d": "a"}
 
-pyautogui.FAILSAFE = True  # slam the mouse into a screen corner to abort
+pyautogui.FAILSAFE = False  # stopping is done with F8 / the Stop button, not the screen corners
 
 # Roblox on Windows often ignores normal simulated keys; pydirectinput fixes that.
 inp = pyautogui
@@ -35,6 +35,7 @@ if platform.system() == "Windows":
     try:
         import pydirectinput as inp  # type: ignore
         inp.PAUSE = 0.02
+        inp.FAILSAFE = False
     except ImportError:
         print("[warn] pydirectinput not installed - keys may not register in Roblox.")
 
@@ -239,14 +240,6 @@ class Context:
             self.log(f"Click on {image_name} didn't register; retrying (method {(i + 1) % 2})")
         self.log(f"Gave up clicking {image_name} after {tries} tries")
         return False
-
-
-def capture_screenshot(name, delay=3):
-    (ROOT / "images").mkdir(exist_ok=True)
-    time.sleep(delay)
-    out = ROOT / "images" / f"{name}_full.png"
-    pyautogui.screenshot(str(out))
-    return out
 
 
 class HUD:

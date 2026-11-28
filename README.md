@@ -26,7 +26,7 @@ python main.py
 Pick a mode from the **tabs** at the top and press **Start**. You then have 5 seconds to click into Roblox (the
 status shows a countdown). The activity log shows what it's doing: green for wins, orange for retries and
 warnings, red for errors.
-To stop: press **F8**, press the Stop button, or move the mouse into a screen corner.
+To stop: press **F8** or the Stop button.
 
 ## Modes
 | Mode | What it does |
@@ -45,7 +45,7 @@ Almost everything is already cropped from your screenshots and included in `imag
   `items_obtained.png`, `click_continue.png`
 
 These match only if the game is the same size on screen as in those screenshots. If one isn't detected,
-take a full screenshot with the app's **Screenshot** button and re-crop that image.
+take a full screenshot of the game (e.g. **Win+Shift+S**) and re-crop that image from it.
 
 **Not needed yet:** the lobby images (`open_raids.png`, `start_raid.png`, `map*_button.png`). Because Raid mode
 loops with **Retry**, you can start the first raid yourself. Pick the route in the Raid tab and press Start
@@ -81,7 +81,7 @@ crop more as you see them. If none of your listed cards is offered, it picks by 
 
 ### 3. The "0 enemies" image
 `images/hud_enemies_zero.png` is already included, cropped from your boss-stage screenshot. If rooms aren't
-being detected as clear, take a **Screenshot** with the app in a cleared room, crop the "0" next to the
+being detected as clear, take a screenshot in a cleared room (e.g. **Win+Shift+S**), crop the "0" next to the
 skull, and save it over `hud_enemies_zero.png`.
 
 Raid mode uses that image to know a room is clear. If the enemies number stops changing for 6 seconds
