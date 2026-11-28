@@ -41,15 +41,12 @@
       "open_raids": "open_raids.png",
       "start_raid": "start_raid.png",
       "confirm": "confirm.png",
-      "chest_prompt": "chest_prompt.png",
       "items_obtained": "items_obtained.png",
       "click_continue": "click_continue.png",
-      "raid_completed": "raid_completed.png",
       "retry": "retry.png",
       "retry_confirm": "retry_confirm.png",
-      "return": "return.png",
-      "key_prompt": "key_prompt.png",
-      "retry_title": "retry_title.png"
+      "retry_title": "retry_title.png",
+      "results_button": "results_button.png"
     },
     "fight": {
       "min_seconds": 2,
@@ -77,18 +74,9 @@
       "slot_dy": 1.19
     },
     "end": {
-      "deadzone_px": 50,
-      "step_sec": 0.25,
-      "search_step_sec": 0.5,
-      "open_wait_sec": 3,
-      "max_seconds": 150,
-      "player_offset": [
-        0,
-        0
-      ],
-      "away_from_big_chest": "d",
-      "confirm_dx": 0.6,
-      "confirm_dy": 0.79
+      "max_seconds": 120,
+      "yellow_hue": 25,
+      "green_hue": 50
     },
     "stage_timeout_sec": 30,
     "raid_timeout_sec": 900,

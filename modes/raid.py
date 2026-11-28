@@ -22,7 +22,7 @@ import time
 
 import numpy as np
 
-from core import HUD, OPPOSITE, ROOT, ROUTES_DIR, find_white_chest
+from core import HUD, OPPOSITE, ROOT, ROUTES_DIR
 from . import Mode, register
 
 
@@ -493,126 +493,75 @@ class RaidMode(Mode):
 
     # ---- end of raid -------------------------------------------------------
     def raid_over(self, ctx, img, quick=False):
-        """True once the boss is beaten (chest prompt / end screens visible)."""
-        names = ["chest_prompt", "key_prompt", "items_obtained"] if quick else \
-            ["chest_prompt", "key_prompt", "items_obtained", "raid_completed", "retry"]
-        if any(ctx.find(img.get(n)) for n in names):
+        """True once the boss is beaten: the Results button (or the screens after it) is showing."""
+        if ctx.find(img["results_button"]) or ctx.find(img["items_obtained"]):
             return True
         if quick:
-            return self.in_boss_stage and find_white_chest() is not None
-        return ctx.locate_multiscale([img["retry_title"]])[1] is not None
+            return False
+        return bool(self._yellow_retry(ctx, img) or self._green_retry(ctx, img)
+                    or ctx.locate_multiscale([img["retry_title"]])[1])
 
-    def _retry_dialog(self, ctx, img):
-        return ctx.locate_multiscale([img["retry_title"]], min_conf=0.8)[1]
+    def _yellow_retry(self, ctx, img):
+        return ctx.find_button(img["retry"], hue=self.settings(ctx)["end"]["yellow_hue"])
 
-    def _confirm_retry(self, ctx, img, title, e):
-        """Click the green Retry in the 'Retry Raid?' dialog until the dialog closes."""
-        for i in range(5):
-            pt = ctx.find(img["retry_confirm"])
-            if not pt:  # fall back to its position relative to the dialog title
-                tx, ty, tw, th = title
-                pt = (int(tx + tw / 2 + e["confirm_dx"] * tw), int(ty + th / 2 + e["confirm_dy"] * tw))
+    def _green_retry(self, ctx, img):
+        return ctx.find_button(img["retry_confirm"], hue=self.settings(ctx)["end"]["green_hue"])
+
+    def _click_until(self, ctx, pt, done, label, tries=5, wait=2.5):
+        """Click pt until done() is true, alternating click methods. Returns True on success."""
+        for i in range(tries):
             ctx.click(*pt, method=i)
-            for _ in range(10):
+            end = time.time() + wait
+            while time.time() < end and not ctx.stopped:
                 ctx.sleep(0.25, exact=True)
-                if not self._retry_dialog(ctx, img):
+                if done():
                     return True
-            ctx.log(f"Retry confirmation didn't register; retrying (method {(i + 1) % 2})")
+            ctx.log(f"Click on {label} didn't register; retrying (method {(i + 1) % 2})")
         return False
 
     def end_sequence(self, ctx, s, img):
-        """Boss rewards -> walk to the small WHITE chest -> E -> Items Obtained -> Retry -> Retry (confirm).
-        Never presses E on the big gold chest (\"Needs a Raid Key\")."""
+        """After the boss: Results button (left) -> yellow Retry -> green Retry. No chest needed."""
         e = s["end"]
-        ctx.log("Boss beaten: looking for the small (white) chest")
+        ctx.log("Boss beaten: going to Results -> Retry")
         self.in_boss_stage = self.boss_seen = self.boss_dead = False  # fresh for the next raid
         self.hud.enemies_region = None
-        px, py = self.screen_centre(ctx, e)
         start = time.time()
-        opened_at = retry_clicked_at = None
-        chest_done = False
-        pattern, si, last_seen = search_pattern(e["search_step_sec"], 12), 0, time.time()
 
         while not ctx.stopped and time.time() - start < e["max_seconds"]:
-            # 1. "Retry Raid?" confirmation dialog
-            title = self._retry_dialog(ctx, img)
-            if title:
-                if self._confirm_retry(ctx, img, title, e):
+            # 3. Green Retry (confirmation) -> raid restarts
+            pt = self._green_retry(ctx, img)
+            if pt:
+                if self._click_until(ctx, pt, lambda: not self._green_retry(ctx, img), "green Retry"):
                     self.raids += 1
                     ctx.log(f"Confirmed Retry. Raids completed: {self.raids}")
                     return "WAIT"
                 continue
-            # 2. Just clicked the yellow Retry: wait for the dialog, never walk off meanwhile
-            if retry_clicked_at and time.time() - retry_clicked_at < 6:
-                ctx.sleep(0.3, exact=True)
-                continue
-            # 3. Yellow Retry on the RAID COMPLETED panel
-            pt = ctx.find(img["retry"])
+            # 2. Yellow Retry in the Results menu
+            pt = self._yellow_retry(ctx, img)
             if pt:
-                ctx.click(*pt, method=0 if not retry_clicked_at else 1)
-                ctx.log("Clicked Retry; waiting for confirmation")
-                retry_clicked_at = time.time()
+                if self._click_until(ctx, pt, lambda: self._green_retry(ctx, img), "yellow Retry"):
+                    ctx.log("Clicked Retry")
                 continue
-            # 4. Items Obtained (boss rewards, then chest rewards)
+            # Boss rewards popup can show up first
             if ctx.find(img["items_obtained"]):
                 if ctx.find(img["click_continue"]):
                     ctx.click_until_gone(img["click_continue"], gone_image=img["items_obtained"])
                 else:
-                    ctx.click(px, py)
+                    w, h = __import__("pyautogui").size()
+                    ctx.click(w // 2, h // 2)
                 ctx.log("Collected rewards")
-                if opened_at:
-                    chest_done = True
-                ctx.sleep(1.0)
                 continue
-            if opened_at and time.time() - opened_at < e["open_wait_sec"]:
-                ctx.sleep(0.4, exact=True)  # chest opening animation
+            # 1. Results button on the left
+            pt = ctx.find(img["results_button"])
+            if pt:
+                if self._click_until(ctx, pt, lambda: self._yellow_retry(ctx, img), "Results"):
+                    ctx.log("Opened Results")
                 continue
-            if chest_done:
-                ctx.sleep(0.5, exact=True)  # waiting for the RAID COMPLETED panel
-                continue
-            # 5. "Chest / Open" prompt for the small chest -> E
-            if ctx.find(img["chest_prompt"]):
-                ctx.press("e")
-                ctx.log("Opening small chest (E)")
-                opened_at = time.time()
-                continue
-            # 6. Walk to the white chest. Near the big key chest, step away from it.
-            near_key_chest = bool(ctx.find(img["key_prompt"]))
-            chest = find_white_chest()
-            if chest:
-                last_seen = time.time()
-                dx, dy = chest[0] - px, chest[1] - py
-                keys = []
-                if abs(dy) > e["deadzone_px"]:
-                    keys.append("w" if dy < 0 else "s")
-                if abs(dx) > e["deadzone_px"]:
-                    keys.append("d" if dx > 0 else "a")
-                if not keys:  # on top of it but no prompt yet: shuffle toward it
-                    keys = ["s"] if dy > 0 else ["w"]
-                ctx.hold_many(keys, e["step_sec"])
-                continue
-            if near_key_chest:
-                ctx.log("Next to the big key chest (not opening it); stepping away")
-                ctx.hold(e["away_from_big_chest"], e["step_sec"] * 2)
-                continue
-            if time.time() - last_seen > 4:  # chest off screen: look around
-                if si == 0:
-                    ctx.log("Small chest not on screen; walking around to find it")
-                key, secs = pattern[si % len(pattern)]
-                si += 1
-                ctx.hold(key, secs)
-            ctx.sleep(0.4, exact=True)
+            ctx.sleep(0.5, exact=True)  # waiting for the Results button to appear
 
         if not ctx.stopped:
             ctx.log("End-of-raid sequence timed out")
         return "RECOVER"
-
-    @staticmethod
-    def screen_centre(ctx, e):
-        import pyautogui
-        w, h = pyautogui.size()
-        ox, oy = e.get("player_offset", [0, 0])
-        return w // 2 + ox, h // 2 + oy
 
     def recover(self, ctx, img):
         if self.raid_over(ctx, img):

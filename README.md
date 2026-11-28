@@ -24,10 +24,8 @@ To stop: press **F8**, press the Stop button, or move the mouse into a screen co
 Almost everything is already cropped from your screenshots and included in `images/`:
 - **Raid HUD:** `hud_skull.png`, `hud_room_icon.png`, `hud_enemies_zero.png`
 - **Cards:** `card_title.png`, `next_stage.png`, and `cards/*.png`
-- **End of raid:** `chest_prompt.png` ("Chest Open"), `key_prompt.png` ("Needs a Raid Key": never pressed),
-  `items_obtained.png`, `click_continue.png`, `raid_completed.png`, `retry.png`, `retry_title.png`,
-  `retry_confirm.png`, `return.png`. The small white chest is found by its colours (cream with purple studs), so
-  it needs no image.
+- **End of raid:** `results_button.png`, `retry.png` (yellow), `retry_confirm.png` (green), `retry_title.png`,
+  `items_obtained.png`, `click_continue.png`
 
 These match only if the game is the same size on screen as in those screenshots. If one isn't detected,
 take a full screenshot with the app's **Screenshot** button and re-crop that image.
@@ -76,13 +74,12 @@ in, and walks back once the room is clear. You can tune all of this in `config.j
 Select **Raid**, type the map name in **Option**, and press **Start** when you've just spawned in Stage 1, or
 while the end screen is showing. Each run then goes:
 
-Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss → walk to the small chest, E →
-Items Obtained, click → Retry → Retry (confirm) → back to Stage 1.
+Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss → **Results** (button on the left) →
+yellow **Retry** → green **Retry** → back to Stage 1. No chest needs opening.
 
-When the boss dies, it finds the small **white** chest (cream with purple studs) and walks toward it until the
-"Chest Open" prompt appears. It never presses E at the big gold chest ("Needs a Raid Key"); if it ends up
-next to that one, it steps away to the right (`raid.end.away_from_big_chest`). It assumes your character is in the middle of the screen; if it's not, adjust
-`raid.end.player_offset` (pixels, `[x, y]`).
+When the enemies counter hits 0 in the boss stage, it clicks the **Results** button, then the yellow and green
+Retry buttons. The two Retry buttons have the same lettering, so each one is also checked by colour
+(`raid.end.yellow_hue` / `green_hue`).
 
 ## Adding a new mode
 Create `modes/my_mode.py`:

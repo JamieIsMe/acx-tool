@@ -201,6 +201,23 @@ class Context:
         self.click(pt[0] + random.randint(-3, 3), pt[1] + random.randint(-3, 3))
         return True
 
+    def find_button(self, image_name, hue=None, hue_tol=10, confidence=None):
+        """Find a button by shape, then (if hue is given) check its colour. Needed where buttons
+        share the same lettering (yellow Retry vs green Retry). OpenCV hue: yellow ~25, green ~50.
+        Returns (x, y) centre in click coordinates, or None."""
+        import cv2
+
+        box = self.locate_box(image_name, confidence)
+        if not box:
+            return None
+        if hue is not None:
+            hsv = cv2.cvtColor(self.grab(box, colour=True), cv2.COLOR_RGB2HSV)
+            vivid = (hsv[..., 1] > 120) & (hsv[..., 2] > 120)
+            if not vivid.any() or abs(float(np.median(hsv[..., 0][vivid])) - hue) > hue_tol:
+                return None
+        x, y, w, h = box
+        return x + w // 2, y + h // 2
+
     def click_until_gone(self, image_name, tries=4, wait=2.0, gone_image=None):
         """Click a button and confirm it worked (the button - or gone_image - disappears).
         Retries with alternating click methods. Returns True if it worked."""
@@ -218,37 +235,6 @@ class Context:
             self.log(f"Click on {image_name} didn't register; retrying (method {(i + 1) % 2})")
         self.log(f"Gave up clicking {image_name} after {tries} tries")
         return False
-
-
-def find_white_chest(min_purple=40, min_cream=0.3):
-    """The small raid chest: cream body with several bright purple studs. Found by colour,
-    because it looks very different from different angles. Returns (x, y) in click coords or None.
-    (The big key chest is gold, so it's never picked.)"""
-    import cv2
-
-    rgb = np.array(pyautogui.screenshot())
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    H, S, V = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    purple = ((H >= 135) & (H <= 165) & (S > 120) & (V > 120)).astype(np.uint8)
-    cream = ((S < 70) & (V > 200)).astype(np.uint8)
-    k = max(15, int(rgb.shape[1] * 0.06))  # group studs belonging to one chest
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(purple, np.ones((k, k), np.uint8)))
-    best = None
-    for i in range(1, n):
-        x, y, w, h, _ = stats[i]
-        mask = lab[y:y + h, x:x + w] == i
-        p = int(purple[y:y + h, x:x + w][mask].sum())
-        if p < min_purple * SCALE * SCALE:
-            continue
-        cr = float(cream[y:y + h, x:x + w][mask].mean())
-        if cr < min_cream:
-            continue
-        parts = cv2.connectedComponents(purple[y:y + h, x:x + w] * mask.astype(np.uint8))[0] - 1
-        if parts < 3:
-            continue
-        if not best or p * cr > best[0]:
-            best = (p * cr, (int((x + w / 2) / SCALE), int((y + h / 2) / SCALE)))
-    return best[1] if best else None
 
 
 def capture_screenshot(name, delay=3):
