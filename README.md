@@ -18,6 +18,11 @@ git push origin v1.0.0
 ```
 To build it on your own PC instead, run `build.bat` (output in `dist\ACX-Tool\`).
 
+## Running it in the background
+Roblox ignores input while it's behind other windows, so the tool needs Roblox in front. To raid while
+you use your PC for something else, there's an experimental Remote Desktop setup in
+[`rdp-setup/`](rdp-setup/README.md): Roblox and the tool run in a second Windows session.
+
 ## Run from source (Windows)
 ```
 pip install -r requirements.txt
@@ -32,8 +37,24 @@ To stop: press **F8** or the Stop button.
 | Mode | What it does |
 |---|---|
 | **AFK** | Clicks every 1–5 min (random) so Roblox doesn't kick you for idling. |
+| **Mob Farm** | Records your key presses and clicks once, then replays them on a loop. |
 | **Record Route** | You play a raid once; it records your W/A/S/D movement for that map. |
 | **Raid** | Picks an available map, replays its route, fights at each room, chases enemies, then replays. |
+
+## Mob Farm
+1. Open the **Mob Farm** tab and switch to **Record**. Type a name, press **Start**, and click into Roblox
+   (you have 5 seconds).
+2. Play normally: movement keys, other keys and left/right clicks are all recorded, with their timing.
+3. Press **F8** when the next loop should begin. The time between your last action and F8 becomes the
+   wait at the end of each loop, e.g. for mobs to respawn.
+4. Switch to **Play**, pick the recording, press **Start**, and click into Roblox. It repeats until F8.
+
+Recordings are saved in `farms/<name>.json`. Clicks are replayed at the same screen position, so keep the
+Roblox window in the same place (and the camera the same) as when you recorded.
+
+**Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
+the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press
+Start. The circles don't block the mouse, and they disappear when you press Start or switch tab.
 
 ## Setting up Raid mode (one-time)
 
