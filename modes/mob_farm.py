@@ -50,6 +50,22 @@ def safe_name(name):
     return re.sub(r'[<>:"/\\|?*]', "", name).strip()
 
 
+def click_points(name):
+    """Where a recording clicks, in order: [(x, y, label)]. Right clicks are labelled e.g. '2 R'.
+    A drag shows where it starts. Empty list if the recording doesn't exist."""
+    path = FARMS_DIR / f"{name}.json"
+    if not name or not path.exists():
+        return []
+    with open(path, encoding="utf-8") as f:
+        events = json.load(f).get("events", [])
+    points, n = [], 0
+    for a in MobFarmMode.to_actions(events):
+        if a[1] in ("click", "press"):
+            n += 1
+            points.append((a[3], a[4], f"{n} R" if a[2] == "right" else str(n)))
+    return points
+
+
 def farm_names():
     return sorted(p.stem for p in FARMS_DIR.glob("*.json")) if FARMS_DIR.exists() else []
 

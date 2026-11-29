@@ -15,7 +15,8 @@ from pynput import keyboard
 
 from core import ROUTES_DIR, Context, load_config
 from modes import MODES
-from modes.mob_farm import FARMS_DIR
+from modes.mob_farm import FARMS_DIR, click_points
+from overlay import ClickOverlay
 
 START_DELAY = 5  # seconds to click into Roblox after pressing Start
 
@@ -75,6 +76,8 @@ class App:
         self.option_values = {}  # remembered option per mode while the app is open
         self.action_values = {}  # remembered Play/Record choice per mode
         self.countdown_until = None
+        self.overlay = ClickOverlay(root)
+        self.clicks_btn = None
 
         root.title("ACX Tool")
         root.configure(bg=C["bg"])
@@ -194,6 +197,7 @@ class App:
         if self.running():
             return
         self._remember_option()
+        self._hide_clicks()
         self.current = mode
         for name, (lbl, line) in self.tab_widgets.items():
             on = name == mode.name
@@ -219,6 +223,7 @@ class App:
 
         self.option_var = tk.StringVar(value=self.option_values.get(mode.name, ""))
         self.option_widget = None
+        self.clicks_btn = None
         self.action_btns = {}
         self.action_var = tk.StringVar(value=self.action_values.get(mode.name, (mode.actions or ("",))[0]))
         if mode.actions:
@@ -253,6 +258,11 @@ class App:
                                      size=11, padx=10, pady=4)
                 refresh.pack(side="left", padx=(6, 0))
                 self._load_options()
+                if mode.option_kind == "farms":
+                    self.option_widget.bind("<<ComboboxSelected>>", lambda e: self._refresh_clicks())
+                    self.clicks_btn = FlatButton(row, "◎ Show clicks", self._toggle_clicks, C["field"],
+                                                 C["border"], fg=C["text"], size=10, padx=10, pady=5)
+                    self.clicks_btn.pack(side="left", padx=(6, 0))
         self._set_action(self.action_var.get())
 
     def _set_action(self, action):
@@ -272,6 +282,37 @@ class App:
             if not recording and self.option_var.get() not in self.option_widget["values"]:
                 vals = self.option_widget["values"]
                 self.option_var.set(vals[0] if vals else "")
+
+    # ---- Mob Farm placement helper: red circles where the recording clicks -------------------
+    def _toggle_clicks(self):
+        if self.overlay.visible:
+            self._hide_clicks()
+        else:
+            self._show_clicks()
+
+    def _show_clicks(self):
+        name = self.option_var.get().strip()
+        points = click_points(name)
+        if not points:
+            self.log(f"'{name}' has no clicks to show." if name else "Pick a recording first.", tag="warn")
+            return
+        self.overlay.show(points)
+        if self.clicks_btn is not None:
+            self.clicks_btn.config(text="◎ Hide clicks")
+        self.log(f"Showing {len(points)} click{'s' if len(points) != 1 else ''} from '{name}': "
+                 f"line the mobs up with the red circles")
+
+    def _hide_clicks(self):
+        self.overlay.hide()
+        if self.clicks_btn is not None:
+            try:
+                self.clicks_btn.config(text="◎ Show clicks")
+            except Exception:
+                pass
+
+    def _refresh_clicks(self):
+        if self.overlay.visible:
+            self._show_clicks()
 
     def _option_folder(self):
         return {"routes": ROUTES_DIR, "farms": FARMS_DIR}.get(self.current.option_kind)
@@ -318,6 +359,7 @@ class App:
                 self.log("Pick a recording first (switch to Record to make one).", tag="warn")
                 return
         self._remember_option()
+        self._hide_clicks()
         self.ctx = Context(load_config(), self.log, option)  # config is re-read every start
         self.ctx.action = action
         self.raids_lbl.config(text="")
@@ -357,6 +399,8 @@ class App:
                 lbl.config(fg=C["faint"] if on else C["muted"])
         for b in self.action_btns.values():
             b.config(cursor="arrow" if on else "hand2")
+        if self.clicks_btn is not None:
+            self.clicks_btn.set_enabled(not on)
         if self.option_widget is not None:
             if on:
                 self.option_widget.config(state="disabled")

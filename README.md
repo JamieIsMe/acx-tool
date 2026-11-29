@@ -18,6 +18,11 @@ git push origin v1.0.0
 ```
 To build it on your own PC instead, run `build.bat` (output in `dist\ACX-Tool\`).
 
+## Running it in the background
+Roblox ignores input while it's behind other windows, so the tool needs Roblox in front. To raid while
+you use your PC for something else, there's an experimental Remote Desktop setup in
+[`rdp-setup/`](rdp-setup/README.md): Roblox and the tool run in a second Windows session.
+
 ## Run from source (Windows)
 ```
 pip install -r requirements.txt
@@ -46,6 +51,10 @@ To stop: press **F8** or the Stop button.
 
 Recordings are saved in `farms/<name>.json`. Clicks are replayed at the same screen position, so keep the
 Roblox window in the same place (and the camera the same) as when you recorded.
+
+**Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
+the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press
+Start. The circles don't block the mouse, and they disappear when you press Start or switch tab.
 
 ## Setting up Raid mode (one-time)
 
