@@ -11,5 +11,6 @@ copy /y config.json dist\ACX-Tool\ >nul
 copy /y README.md dist\ACX-Tool\ >nul
 xcopy /e /i /y images dist\ACX-Tool\images >nul
 xcopy /e /i /y routes dist\ACX-Tool\routes >nul
+if exist profiles xcopy /e /i /y profiles dist\ACX-Tool\profiles >nul
 echo.
 echo Done: dist\ACX-Tool\ACX-Tool.exe

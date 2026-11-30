@@ -47,6 +47,10 @@ STEPS = [
      "On the end screen: the yellow Retry button."),
     (("raid", "images", "retry_confirm"), "Green Retry",
      "After pressing the yellow Retry: the green Retry button."),
+    (("mob_farm", "image"), "Leaving combat",
+     "After a mob is defeated: crop the leaving-combat banner used to advance to the next mob."),
+    (("mob_farm", "enemy_image"), "Mob target icon",
+     "Near a mob: crop the attack icon used to check whether the mob has respawned."),
 ]
 
 

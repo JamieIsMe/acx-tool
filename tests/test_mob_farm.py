@@ -43,6 +43,7 @@ _install_input_stubs()
 
 import core  # noqa: E402
 from icon import IconMatcher  # noqa: E402
+from onboarding import guide_steps  # noqa: E402
 from modes import mob_farm  # noqa: E402
 
 
@@ -243,6 +244,32 @@ class TestMobFarmMode(unittest.TestCase):
             self.assertEqual(mob_farm.recording_path("same_name", mob_farm.ENEMY), profile_recording)
             self.assertEqual(mob_farm.click_points("same_name"), [(3, 4, "1 R")])
             self.assertIn("same_name", mob_farm.farm_names(mob_farm.ENEMY))
+
+    def test_image_guide_includes_profile_captures_for_mob_farm(self):
+        steps = guide_steps({"mob_farm": {"image": "leaving_combat.png", "enemy_image": "attack.png"}})
+        self.assertIn("leaving_combat.png", [step["file"] for step in steps])
+        self.assertIn("attack.png", [step["file"] for step in steps])
+
+    def test_record_saves_to_active_profile_farm_folder(self):
+        profile_farms = self.tmp_path / "profiles" / "active" / "farms"
+        ctx = FakeCtx(option="profile_farm")
+
+        class FakeListener:
+            def __init__(self, on_click):
+                self.on_click = on_click
+
+            def start(self):
+                self.on_click(100, 200, mob_farm.mouse.Button.left, True)
+                ctx.stopped = True
+
+            def stop(self):
+                pass
+
+        with mock.patch.object(mob_farm, "save_dir", return_value=profile_farms), \
+                mock.patch.object(mob_farm.mouse, "Listener", FakeListener):
+            mob_farm.MobFarmMode().record(ctx, mob_farm.ENEMY)
+
+        self.assertTrue((profile_farms / "enemy" / "profile_farm.json").is_file())
 
     def test_mob_already_there_and_banner_still_visible(self):
         self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})

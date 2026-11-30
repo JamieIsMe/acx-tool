@@ -5,7 +5,7 @@ import time
 import cv2
 import pyautogui
 
-from core import ROOT, Context, load_config
+from core import Context, data_path, load_config
 from icon import IconMatcher
 from modes.mob_farm import DEFAULTS, search_region
 
@@ -13,7 +13,7 @@ from modes.mob_farm import DEFAULTS, search_region
 def main():
     cfg = load_config()
     s = {**DEFAULTS, **cfg.get("mob_farm", {})}
-    icon_path = ROOT / "images" / s["enemy_image"]
+    icon_path = data_path("images", s["enemy_image"])
     if not icon_path.is_file():
         print(f"Error: {icon_path} not found.")
         return

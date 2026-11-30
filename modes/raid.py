@@ -79,7 +79,8 @@ def search_pattern(step_sec, n):
 class RaidMode(Mode):
     name = "Raid"
     description = ("Replays a recorded route: clears every room, picks cards, beats the boss, "
-                   "then hits Retry and goes again. Start it in the raid lobby, at spawn, or on the results screen.")
+                   "then hits Retry and goes again. Join the desired raid first; start at spawn or on the results "
+                   "screen. Lobby selection needs matching map images.")
     config_key = "raid"
     order = 1
     option_kind = "routes"

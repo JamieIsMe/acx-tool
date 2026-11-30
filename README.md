@@ -75,7 +75,8 @@ camera aligned with where they were recorded.
 Enemy Detection uses `mob_farm` settings in `config.json`. If `enemy_check` is enabled (default) and
 `images/attack.png` exists, the tool checks each mob's position and waits up to `respawn_wait_sec`
 (default 30s) for an enemy to return. It waits for the previous `leaving_combat.png` banner to clear
-before watching for the next kill.
+before watching for the next kill. Select your profile and use the **Images** tab to capture your own
+`leaving_combat.png` and `attack.png` templates if either is missing or does not match your screen.
 
 **Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
 the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press
