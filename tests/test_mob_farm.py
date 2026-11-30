@@ -161,6 +161,30 @@ class TestIconMatcher(unittest.TestCase):
             self.assertGreaterEqual(score, 0.7)
             self.assertIsNotNone(box)
 
+    def test_icon_templates_use_file_order_as_priority(self):
+        first = _make_synthetic_icon()
+        second = np.zeros((44, 44, 4), dtype=np.uint8)
+        cv2.rectangle(second, (5, 5), (38, 38), (255, 255, 255, 255), 3)
+        cv2.line(second, (8, 8), (35, 35), (255, 255, 255, 255), 3)
+        cv2.line(second, (35, 8), (8, 35), (255, 255, 255, 255), 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / "01_primary.png", Path(tmp) / "02_alternate.png"]
+            cv2.imwrite(str(paths[0]), first)
+            cv2.imwrite(str(paths[1]), second)
+            matcher = IconMatcher(paths, scales=(1.0,), min_score=0.7)
+
+            scene = np.full((130, 130), 100, dtype=np.uint8)
+            for icon, x, y in ((first, 10, 15), (second, 75, 65)):
+                mask = icon[:, :, 3] > 128
+                icon_gray = cv2.cvtColor(icon[:, :, :3], cv2.COLOR_BGR2GRAY)
+                scene[y:y + 44, x:x + 44][mask] = icon_gray[mask]
+            scene[15:26, 10:21] = 100
+
+            score, box = matcher.find(scene)
+            self.assertGreaterEqual(score, 0.7)
+            self.assertIsNotNone(box)
+            self.assertLess(box[0], 60)
+
 
 class TestProfilePaths(unittest.TestCase):
     def test_routes_resolve_from_route_folders_with_profile_precedence(self):
@@ -335,14 +359,16 @@ class TestMobFarmMode(unittest.TestCase):
         profile_icons.mkdir(parents=True)
         shared_icons.mkdir(parents=True)
         profile_image = profile_icons / "profile.png"
+        profile_earlier = profile_icons / "a_profile.png"
         shared_image = shared_icons / "shared.png"
         cv2.imwrite(str(profile_image), self.icon)
+        cv2.imwrite(str(profile_earlier), self.icon)
         cv2.imwrite(str(shared_image), self.icon)
 
         with mock.patch.object(mob_farm, "SHARED_DIR", shared_root):
             paths = mob_farm.attack_icon_paths("attack_icons/attack.png")
 
-        self.assertEqual(paths, [profile_image, shared_image, self.images_dir / "attack.png"])
+        self.assertEqual(paths, [profile_earlier, profile_image, shared_image, self.images_dir / "attack.png"])
 
     def test_attack_icon_threshold_cannot_be_lowered_below_point_seven(self):
         ctx = FakeCtx(config={"mob_farm": {"enemy_min_score": 0.5}})

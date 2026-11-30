@@ -23,7 +23,7 @@ def _edge_bins(gray, mask=None):
 
 
 class IconMatcher:
-    """Matches an icon template against a greyscale image using oriented edges."""
+    """Matches one or more ordered icon templates against a greyscale image."""
 
     def __init__(self, path, scales=DEFAULT_SCALES, min_score=0.5, tolerance=2):
         paths = [path] if isinstance(path, (str, Path)) else list(path)
@@ -35,12 +35,12 @@ class IconMatcher:
         self.min_score = float(min_score)
         self.tolerance = max(0, int(tolerance))
 
-        self._templates = []
+        self._template_groups = []
         for template_path in self.paths:
             raw = cv2.imread(str(template_path), cv2.IMREAD_UNCHANGED)
             if raw is None:
                 raise ValueError(f"Could not read template image: {template_path}")
-            self._templates.extend(self._build_templates(raw))
+            self._template_groups.append(self._build_templates(raw))
         k = 2 * self.tolerance + 1
         self._kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)) if self.tolerance > 0 else None
 
@@ -87,8 +87,8 @@ class IconMatcher:
         return templates
 
     def find(self, gray):
-        """Search `gray` for the template. Returns (best_score, (x, y, w, h) or None)."""
-        if gray is None or gray.size == 0 or not self._templates:
+        """Search templates in order; the first one meeting the threshold wins."""
+        if gray is None or gray.size == 0 or not any(self._template_groups):
             return 0.0, None
         if gray.ndim == 3:
             gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
@@ -98,32 +98,35 @@ class IconMatcher:
         integrals = [cv2.integral(d) for d in dilated]
 
         sh, sw = gray.shape[:2]
-        best_score = 0.0
-        best_box = None
+        overall_score = 0.0
+        for templates in self._template_groups:
+            group_score = 0.0
+            group_box = None
+            for th, tw, tbins, weights, total in templates:
+                if th > sh or tw > sw:
+                    continue
+                vh, vw = sh - th + 1, sw - tw + 1
+                cover = np.zeros((vh, vw), dtype=np.float32)
+                for d, tb in zip(dilated, tbins):
+                    if tb.any():
+                        cover += cv2.matchTemplate(d, tb, cv2.TM_CCORR)
+                cover /= total
 
-        for th, tw, tbins, weights, total in self._templates:
-            if th > sh or tw > sw:
-                continue
-            vh, vw = sh - th + 1, sw - tw + 1
-            cover = np.zeros((vh, vw), dtype=np.float32)
-            for d, tb in zip(dilated, tbins):
-                if tb.any():
-                    cover += cv2.matchTemplate(d, tb, cv2.TM_CCORR)
-            cover /= total
+                area = float(th * tw)
+                chance = np.zeros((vh, vw), dtype=np.float32)
+                for integ, weight in zip(integrals, weights):
+                    if weight > 0.0:
+                        window_sum = integ[th:, tw:] - integ[:-th, tw:] - integ[th:, :-tw] + integ[:-th, :-tw]
+                        chance += (weight / area) * window_sum.astype(np.float32)
 
-            area = float(th * tw)
-            chance = np.zeros((vh, vw), dtype=np.float32)
-            for integ, weight in zip(integrals, weights):
-                if weight > 0.0:
-                    window_sum = integ[th:, tw:] - integ[:-th, tw:] - integ[th:, :-tw] + integ[:-th, :-tw]
-                    chance += (weight / area) * window_sum.astype(np.float32)
+                score_map = (cover - chance) / (1.0 - chance + 1e-3)
+                _, mx, _, loc = cv2.minMaxLoc(score_map)
+                if mx > group_score:
+                    group_score = float(mx)
+                    group_box = (int(loc[0]), int(loc[1]), int(tw), int(th))
 
-            score_map = (cover - chance) / (1.0 - chance + 1e-3)
-            _, mx, _, loc = cv2.minMaxLoc(score_map)
-            if mx > best_score:
-                best_score = float(mx)
-                best_box = (int(loc[0]), int(loc[1]), int(tw), int(th))
+            if group_score >= self.min_score:
+                return group_score, group_box
+            overall_score = max(overall_score, group_score)
 
-        if best_score < self.min_score:
-            return best_score, None
-        return best_score, best_box
+        return overall_score, None

@@ -78,10 +78,12 @@ Enemy Detection uses `mob_farm` settings in `shared/config.json`. If `enemy_chec
 an attack icon template exists, the tool checks each mob's position and waits up to `respawn_wait_sec`
 (default 30s) for an enemy to return. It waits for the previous `leaving_combat.png` banner to clear
 before watching for the next kill. The minimum attack icon match score is 0.7. PNGs in
-`shared/images/attack_icons/` and `profiles/<name>/images/attack_icons/` are all checked. Select your profile
+`profiles/<name>/images/attack_icons/` are checked first, followed by `shared/images/attack_icons/`.
+Files are checked alphabetically within each folder, and the first template that meets the threshold wins;
+use numeric prefixes such as `01_primary.png` and `02_alternate.png` to set priority. Select your profile
 and use the **Images** tab to capture `leaving_combat.png` and `attack_icons/attack.png`; add alternate
 attack icon PNGs to your profile's `images/attack_icons/` folder. Older `images/attack.png` templates remain
-supported.
+supported after the folders.
 To manually test the target icon near your cursor, run `python tests/check_icon.py` from the project root.
 
 **Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where

@@ -81,7 +81,7 @@ def farm_dirs():
 
 
 def attack_icon_paths(legacy_image=None):
-    """Return profile and shared attack templates, plus configured and legacy single-image paths."""
+    """Return profile-first templates sorted by filename, then configured and legacy paths."""
     roots = []
     profile = profile_dir()
     if profile is not None:
@@ -92,7 +92,7 @@ def attack_icon_paths(legacy_image=None):
     seen = set()
     for root in roots:
         if root.is_dir():
-            for path in sorted(root.glob("*.png")):
+            for path in sorted(root.glob("*.png"), key=lambda item: item.name.casefold()):
                 if path.is_file() and path not in seen:
                     paths.append(path)
                     seen.add(path)
