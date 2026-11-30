@@ -79,6 +79,7 @@ Enemy Detection uses `mob_farm` settings in `shared/config.json`. If `enemy_chec
 (default 30s) for an enemy to return. It waits for the previous `leaving_combat.png` banner to clear
 before watching for the next kill. Select your profile and use the **Images** tab to capture your own
 `leaving_combat.png` and `attack.png` templates if either is missing or does not match your screen.
+To manually test the target icon near your cursor, run `python tests/check_icon.py` from the project root.
 
 **Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
 the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press
