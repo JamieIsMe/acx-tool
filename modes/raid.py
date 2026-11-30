@@ -424,7 +424,11 @@ class RaidMode(Mode):
         return "RECOVER"
 
     def walk(self, ctx, events):
+        """Replay recorded key events at their recorded times (W/A/S/D, Space, and Q for dash).
+        Quick taps can be missed by Roblox, so a tapped Q is held for at least raid.dash_min_hold_sec."""
         t0, held = time.time(), set()
+        min_hold = self.settings(ctx).get("dash_min_hold_sec", 0.08)
+        down_at = {}
         try:
             for t, action, key in events:
                 wait = t0 + t - time.time()
@@ -433,7 +437,12 @@ class RaidMode(Mode):
                 if action == "down":
                     ctx.key_down(key)
                     held.add(key)
+                    down_at[key] = time.time()
                 else:
+                    if key == "q" and key in down_at:  # make sure the dash tap registers
+                        short = down_at[key] + min_hold - time.time()
+                        if short > 0 and not ctx.sleep(short, exact=True):
+                            break
                     ctx.key_up(key)
                     held.discard(key)
         finally:
