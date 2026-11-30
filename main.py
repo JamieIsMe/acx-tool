@@ -321,7 +321,8 @@ class App:
         folder = self._option_folder()
         if folder is None or not isinstance(self.option_widget, ttk.Combobox):
             return
-        names = sorted(p.stem for p in folder.glob("*.json")) if folder.exists() else []
+        names = sorted(p.stem for p in folder.glob("*.json")
+                       if not p.stem.endswith("_home")) if folder.exists() else []  # _home = a route's home calibration
         self.option_widget["values"] = names
         recording = self.current.actions and self.action_var.get() == "Record"
         if not recording and self.option_var.get() not in names:

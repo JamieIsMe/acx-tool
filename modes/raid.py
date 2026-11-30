@@ -1,8 +1,9 @@
 """Raid mode.
 
 Lobby:   click the first available map (in config priority order) and start it.
-Raid:    replay that map's recorded route. At every fight stop, stand still so auto-attack works,
-         watching the HUD's enemies-left counter:
+Raid:    random spawn -> walk to the route's home spot by watching the screen (compared with the
+         home picture saved when recording), then replay that map's recorded route. At every fight stop,
+         stand still so auto-attack works, watching the HUD's enemies-left counter:
            - counter reaches 0          -> room clear, walk back to the route spot, continue
            - counter stops changing     -> enemies are probably out of range: walk a small
                                            expanding square to find them, then walk back
@@ -19,10 +20,11 @@ or on the end screen.
 import json
 import random
 import time
+from pathlib import Path
 
 import numpy as np
 
-from core import HUD, OPPOSITE, ROOT, ROUTES_DIR
+from core import HUD, OPPOSITE, ROOT, ROUTES_DIR, Homing
 from . import Mode, register
 
 
@@ -182,6 +184,14 @@ class RaidMode(Mode):
         stages_seen = 0
         self.ensure_auto_attack(ctx, s)
         cards = s["cards"]
+        homing = Homing(ctx, s.get("home"))
+        if not homing.load(Path(m["route"]).stem):
+            homing = None
+            ctx.log("This route has no home spot, so starting from where you spawned. "
+                    "Re-record it so random spawns work.")
+        else:
+            ctx.log("Walking home")
+            homing.go_home()
         for idx, (kind, data) in enumerate(segments):
             if ctx.stopped:
                 return None
@@ -206,6 +216,9 @@ class RaidMode(Mode):
                 if stages_seen == stages:  # this was the change into the boss stage
                     self.in_boss_stage, self.boss_seen = True, False
                     ctx.log("Boss stage")
+                elif homing is not None:  # stages 2 and 3 spawn you at random spots too
+                    ctx.log("Walking home")
+                    homing.go_home()
             else:
                 stop_no += 1
                 ctx.log(f"Fight stop {stop_no}/{stops}")
