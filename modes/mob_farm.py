@@ -1,16 +1,8 @@
-"""Mob Farm: record where the mobs are once (click positions, in order), then farm them on a loop.
+"""Mob Farm offers timed input replay and enemy-detection farming.
 
-Record: type a name, press Start, click into Roblox (you have 5 seconds), then click each mob in the
-        order you want them farmed. Every click is logged with its x, y position. Press F8 when you're
-        done. Only the positions are saved (no timing), to farms/<name>.json.
-Play:   pick a recording, press Start, click into Roblox. It clicks the first mob, waits for
-        images/leaving_combat.png to appear (the champions killed it), clicks the next one, and so on.
-        After the last mob it starts again from the first, until F8.
-
-Clicks are replayed at the same screen position, so keep the Roblox window and camera where they
-were when you recorded.
-
-Recordings made by older versions (full timed key/click replays) still play the old way.
+Timed recordings save keys, mouse clicks, and timing under farms/timed/. Enemy recordings save
+click positions under farms/enemy/ and advance after the leaving-combat image appears. Compatible
+recordings from older versions remain readable in the farms/ root.
 """
 
 import json
@@ -18,13 +10,15 @@ import re
 import time
 
 import pyautogui
-from pynput import mouse
+from pynput import keyboard, mouse
 
 from core import ROOT, inp
 from icon import IconMatcher
 from . import Mode, register
 
 FARMS_DIR = ROOT / "farms"
+TIMED = "timed"
+ENEMY = "enemy"
 
 DEFAULTS = {
     "image": "leaving_combat.png",   # appears when the champions have killed the mob
@@ -39,6 +33,29 @@ DEFAULTS = {
     "respawn_wait_sec": 30,
     "hover_settle_sec": 0.25,
 }
+
+SPECIAL = {
+    "space": "space", "enter": "enter", "tab": "tab", "esc": "esc", "backspace": "backspace",
+    "shift": "shift", "shift_l": "shift", "shift_r": "shiftright",
+    "ctrl": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrlright",
+    "alt": "alt", "alt_l": "alt", "alt_r": "altright", "alt_gr": "altright",
+    "up": "up", "down": "down", "left": "left", "right": "right",
+    "caps_lock": "capslock", "page_up": "pageup", "page_down": "pagedown",
+    "home": "home", "end": "end", "insert": "insert", "delete": "delete",
+    **{f"f{i}": f"f{i}" for i in range(1, 13)},
+}
+
+
+def key_name(key):
+    """Return a pynput key name understood by the replay input library, if supported."""
+    vk = getattr(key, "vk", None)
+    if vk is not None and (0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39):
+        return chr(vk).lower()
+    char = getattr(key, "char", None)
+    if char and char.isprintable() and len(char) == 1:
+        return char.lower()
+    name = getattr(key, "name", None)
+    return SPECIAL.get(name) if name else None
 
 
 def search_region(x, y, radius):
@@ -56,10 +73,37 @@ def safe_name(name):
     return re.sub(r'[<>:"/\\|?*]', "", name).strip()
 
 
-def click_points(name):
+def recording_path(name, farm_type):
+    """Prefer a mode-specific recording; fall back to compatible pre-split recordings."""
+    specific = FARMS_DIR / farm_type / f"{name}.json"
+    legacy = FARMS_DIR / f"{name}.json"
+    return specific if specific.exists() else legacy
+
+
+def farm_names(farm_type):
+    """List recordings for a mode, including compatible recordings from the old flat folder."""
+    folder = FARMS_DIR / farm_type
+    names = {p.stem for p in folder.glob("*.json")} if folder.exists() else set()
+    if not FARMS_DIR.exists():
+        return sorted(names)
+    for path in FARMS_DIR.glob("*.json"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            names.add(path.stem)
+            continue
+        if farm_type == TIMED and "events" in data and "clicks" not in data:
+            names.add(path.stem)
+        elif farm_type == ENEMY and "clicks" in data:
+            names.add(path.stem)
+    return sorted(names)
+
+
+def click_points(name, farm_type=ENEMY):
     """Where a recording clicks, in order: [(x, y, label)]. Right clicks are labelled e.g. '2 R'.
     Empty list if the recording doesn't exist."""
-    path = FARMS_DIR / f"{name}.json"
+    path = recording_path(name, farm_type)
     if not name or not path.exists():
         return []
     with open(path, encoding="utf-8") as f:
@@ -77,8 +121,8 @@ def click_points(name):
 @register
 class MobFarmMode(Mode):
     name = "Mob Farm"
-    description = ("Record where the mobs are (click each one, in order), then farm them on a loop: click a mob, "
-                   "wait for 'leaving combat' to show, click the next. Record: press F8 when done. Play: repeats until F8.")
+    description = ("Choose Timed Replay to record and repeat mouse clicks, key presses, and their timing, or "
+                   "Enemy Detection to record mob positions and advance as enemies die. Stop with F8.")
     config_key = "mob_farm"
     order = 2
     option_kind = "farms"
@@ -90,12 +134,18 @@ class MobFarmMode(Mode):
 
     def run(self, ctx):
         if getattr(ctx, "action", "Play") == "Record":
-            self.record(ctx)
+            self.record(ctx, getattr(ctx, "farm_type", ENEMY))
         else:
-            self.play(ctx)
+            self.play(ctx, getattr(ctx, "farm_type", ENEMY))
 
     # ---- recording -----------------------------------------------------------------
-    def record(self, ctx):
+    def record(self, ctx, farm_type=ENEMY):
+        if farm_type == TIMED:
+            self.record_timed(ctx)
+        else:
+            self.record_enemies(ctx)
+
+    def record_enemies(self, ctx):
         name = safe_name(ctx.option)
         if not name:
             ctx.log("Enter a name for the recording first.")
@@ -119,23 +169,87 @@ class MobFarmMode(Mode):
         if not clicks:
             ctx.log("No clicks were recorded; not saving.")
             return
-        FARMS_DIR.mkdir(exist_ok=True)
-        out = FARMS_DIR / f"{name}.json"
+        out = FARMS_DIR / ENEMY / f"{name}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w", encoding="utf-8") as f:
             json.dump({"name": name, "recorded": time.strftime("%Y-%m-%d %H:%M"), "clicks": clicks}, f, indent=1)
         ctx.log(f"Saved {out.name}: {len(clicks)} click{'s' if len(clicks) != 1 else ''}.")
 
+    def record_timed(self, ctx):
+        name = safe_name(ctx.option)
+        if not name:
+            ctx.log("Enter a name for the recording first.")
+            return
+        stop_key = ctx.config.get("stop_hotkey", "f8").lower()
+        ignored = {stop_key, "f6", "f7"}
+        events, held = [], set()
+        started = {"at": None}
+
+        def now():
+            if started["at"] is None:
+                started["at"] = time.time()
+                ctx.log("Recording started (first input)")
+            return round(time.time() - started["at"], 3)
+
+        def on_press(key):
+            key_str = key_name(key)
+            if key_str and key_str not in ignored and key_str not in held:
+                held.add(key_str)
+                events.append([now(), "key_down", key_str])
+
+        def on_release(key):
+            key_str = key_name(key)
+            if key_str in held:
+                held.discard(key_str)
+                events.append([now(), "key_up", key_str])
+
+        def on_click(x, y, button, pressed):
+            button_name = {mouse.Button.left: "left", mouse.Button.right: "right"}.get(button)
+            if button_name:
+                events.append([now(), "mouse_down" if pressed else "mouse_up", button_name, int(x), int(y)])
+
+        ctx.log(f"Recording '{name}'. Play normally; press {stop_key.upper()} when the loop should repeat.")
+        kl = keyboard.Listener(on_press=on_press, on_release=on_release)
+        ml = mouse.Listener(on_click=on_click)
+        kl.start()
+        ml.start()
+        while not ctx.stopped:
+            ctx.sleep(0.1, exact=True)
+        kl.stop()
+        ml.stop()
+
+        if not events:
+            ctx.log("Nothing was recorded; not saving.")
+            return
+        length = round(time.time() - started["at"], 3)
+        for key_str in sorted(held):
+            events.append([length, "key_up", key_str])
+        out = FARMS_DIR / TIMED / f"{name}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({"name": name, "recorded": time.strftime("%Y-%m-%d %H:%M"),
+                       "length": length, "events": events}, f, indent=1)
+        keys = sum(event[1] == "key_down" for event in events)
+        clicks = sum(event[1] == "mouse_down" for event in events)
+        ctx.log(f"Saved {out.name}: {length:.1f}s loop, {keys} key presses, {clicks} clicks.")
+
     # ---- playback ------------------------------------------------------------------
-    def play(self, ctx):
+    def play(self, ctx, farm_type=ENEMY):
         name = ctx.option
-        path = FARMS_DIR / f"{name}.json"
+        path = recording_path(name, farm_type)
         if not path.exists():
             ctx.log(f"No recording called '{name}'.")
             return
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        if "clicks" not in data:
+        if farm_type == TIMED:
+            if "events" not in data or "clicks" in data:
+                ctx.log(f"'{name}' is not a timed replay recording.")
+                return
             self.play_timed(ctx, name, data)
+            return
+        if "clicks" not in data:
+            ctx.log(f"'{name}' is not an enemy detection recording.")
             return
 
         s = {**DEFAULTS, **self.settings(ctx)}
@@ -204,9 +318,8 @@ class MobFarmMode(Mode):
             if box is not None:
                 return True
             if not logged:
-                ctx.log(f"Mob {idx}/{total}: not detected yet (score {score:.2f}); continuing to next click")
+                ctx.log(f"Mob {idx}/{total}: waiting for respawn (score {score:.2f})")
                 logged = True
-                return False
             if time.time() >= end or not ctx.sleep(1.0, exact=True):
                 break
         if not ctx.stopped:
@@ -268,8 +381,7 @@ class MobFarmMode(Mode):
     def play_timed(self, ctx, name, data):
         actions = self.to_actions(data["events"])
         length = data.get("length", actions[-1][0] if actions else 0)
-        ctx.log(f"'{name}' is an older timed recording; replaying it the old way "
-                f"({length:.1f}s each, {len(actions)} actions). Re-record it for image-based farming.")
+        ctx.log(f"Playing timed recording '{name}' on a loop ({length:.1f}s each, {len(actions)} actions).")
         loops = 0
         while not ctx.stopped:
             self.play_once(ctx, actions, length)

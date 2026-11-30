@@ -206,6 +206,26 @@ class TestMobFarmMode(unittest.TestCase):
         self.assertEqual(mob_farm.click_points("old_rec"), [(150, 250, "1"), (350, 450, "2 R")])
         self.assertEqual(mob_farm.click_points("missing"), [])
 
+    def test_recordings_are_listed_by_mode_without_moving_legacy_files(self):
+        self._write_farm("legacy_enemy", {"name": "legacy_enemy", "clicks": [[1, 2, "left"]]})
+        self._write_farm("legacy_timed", {"name": "legacy_timed", "events": [], "length": 1})
+        (self.farms_dir / "timed").mkdir()
+        (self.farms_dir / "timed" / "new_timed.json").write_text(
+            json.dumps({"name": "new_timed", "events": [], "length": 1}), encoding="utf-8"
+        )
+        (self.farms_dir / "enemy").mkdir()
+        (self.farms_dir / "enemy" / "new_timed.json").write_text(
+            json.dumps({"name": "new_timed", "clicks": [[3, 4, "left"]]}), encoding="utf-8"
+        )
+
+        self.assertEqual(mob_farm.farm_names(mob_farm.ENEMY), ["legacy_enemy", "new_timed"])
+        self.assertEqual(mob_farm.farm_names(mob_farm.TIMED), ["legacy_timed", "new_timed"])
+        self.assertTrue((self.farms_dir / "legacy_enemy.json").exists())
+        self.assertEqual(mob_farm.recording_path("new_timed", mob_farm.TIMED),
+                         self.farms_dir / "timed" / "new_timed.json")
+        self.assertEqual(mob_farm.recording_path("new_timed", mob_farm.ENEMY),
+                         self.farms_dir / "enemy" / "new_timed.json")
+
     def test_mob_already_there_and_banner_still_visible(self):
         self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})
         # Banner is visible right after click for 2 polls, then disappears, then reappears on kill
@@ -356,11 +376,12 @@ class TestMobFarmMode(unittest.TestCase):
             "events": [[0.01, "mouse_down", "left", 100, 100], [0.05, "mouse_up", "left", 100, 100]],
         })
         ctx = FakeCtx(option="legacy")
+        ctx.farm_type = mob_farm.TIMED
         orig_log = ctx.log
         ctx.log = lambda msg: (orig_log(msg), setattr(ctx, "stopped", True) if "Loop 1 done" in msg else None)
         with mock.patch("modes.mob_farm.time.time", side_effect=lambda: ctx.now):
-            mob_farm.MobFarmMode().play(ctx)
-        self.assertTrue(any("older timed recording" in l for l in ctx.logs))
+            mob_farm.MobFarmMode().play(ctx, ctx.farm_type)
+        self.assertTrue(any("Playing timed recording" in l for l in ctx.logs))
         self.assertIn("Loop 1 done", ctx.logs)
 
     def test_record_saves_clicks_only_and_skips_empty(self):
@@ -383,7 +404,7 @@ class TestMobFarmMode(unittest.TestCase):
         with mock.patch.object(mob_farm.mouse, "Listener", FakeListener):
             mob_farm.MobFarmMode().record(ctx)
 
-        saved = json.loads((self.farms_dir / "my_spot.json").read_text(encoding="utf-8"))
+        saved = json.loads((self.farms_dir / "enemy" / "my_spot.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["name"], "my_spot")
         self.assertEqual(saved["clicks"], [[1650, 272, "left"], [800, 400, "right"]])
         self.assertNotIn("events", saved)
@@ -403,7 +424,45 @@ class TestMobFarmMode(unittest.TestCase):
         ctx_empty = FakeCtx(option="empty_spot")
         with mock.patch.object(mob_farm.mouse, "Listener", EmptyListener):
             mob_farm.MobFarmMode().record(ctx_empty)
-        self.assertFalse((self.farms_dir / "empty_spot.json").exists())
+        self.assertFalse((self.farms_dir / "enemy" / "empty_spot.json").exists())
+
+    def test_timed_recording_uses_separate_directory_and_saves_timing_events(self):
+        class FakeKeyboardListener:
+            def __init__(self, on_press, on_release):
+                self.on_press = on_press
+                self.on_release = on_release
+
+            def start(self):
+                self.on_press(types.SimpleNamespace(vk=ord("W")))
+                self.on_release(types.SimpleNamespace(vk=ord("W")))
+
+            def stop(self):
+                pass
+
+        class FakeMouseListener:
+            def __init__(self, on_click):
+                self.on_click = on_click
+
+            def start(self):
+                self.on_click(1650, 272, mob_farm.mouse.Button.left, True)
+                self.on_click(1650, 272, mob_farm.mouse.Button.left, False)
+                ctx.stopped = True
+
+            def stop(self):
+                pass
+
+        ctx = FakeCtx(option="same_name")
+        ctx.farm_type = mob_farm.TIMED
+        with mock.patch.object(mob_farm.keyboard, "Listener", FakeKeyboardListener), \
+                mock.patch.object(mob_farm.mouse, "Listener", FakeMouseListener):
+            mob_farm.MobFarmMode().record(ctx, ctx.farm_type)
+
+        timed_path = self.farms_dir / "timed" / "same_name.json"
+        saved = json.loads(timed_path.read_text(encoding="utf-8"))
+        self.assertIn("length", saved)
+        self.assertEqual([event[1] for event in saved["events"]],
+                         ["key_down", "key_up", "mouse_down", "mouse_up"])
+        self.assertFalse((self.farms_dir / "enemy" / "same_name.json").exists())
 
     def test_missing_mob_farm_config_uses_defaults(self):
         self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})

@@ -15,7 +15,7 @@ from pynput import keyboard
 
 from core import ROUTES_DIR, Context, load_config
 from modes import MODES
-from modes.mob_farm import FARMS_DIR, click_points
+from modes.mob_farm import ENEMY, TIMED, FARMS_DIR, click_points, farm_names
 from overlay import ClickOverlay
 
 START_DELAY = 5  # seconds to click into Roblox after pressing Start
@@ -75,6 +75,7 @@ class App:
         self.current = self.modes[0]
         self.option_values = {}  # remembered option per mode while the app is open
         self.action_values = {}  # remembered Play/Record choice per mode
+        self.farm_type = ENEMY
         self.countdown_until = None
         self.overlay = ClickOverlay(root)
         self.clicks_btn = None
@@ -215,7 +216,8 @@ class App:
         tk.Label(inner, text=mode.description, bg=C["panel"], fg=C["muted"], font=f(10),
                  wraplength=520, justify="left").pack(anchor="w", pady=(4, 0))
         try:
-            extra = mode().info(load_config())
+            extra = ("" if mode.name == "Mob Farm" and self.farm_type == TIMED
+                     else mode().info(load_config()))
         except Exception:
             extra = ""
         if extra:
@@ -225,10 +227,24 @@ class App:
         self.option_widget = None
         self.clicks_btn = None
         self.action_btns = {}
+        self.farm_type_btns = {}
+        self.farm_type_var = tk.StringVar(value=self.farm_type if mode.name == "Mob Farm" else ENEMY)
+        if mode.name == "Mob Farm":
+            row = tk.Frame(inner, bg=C["panel"])
+            row.pack(fill="x", pady=(12, 0))
+            tk.Label(row, text="Farm mode", bg=C["panel"], fg=C["text"], font=f(10, "bold"),
+                     width=10, anchor="w").pack(side="left")
+            seg = tk.Frame(row, bg=C["field"], highlightthickness=1, highlightbackground=C["border"])
+            seg.pack(side="left")
+            for value, label in ((TIMED, "Timed Replay"), (ENEMY, "Enemy Detection")):
+                b = tk.Label(seg, text=label, font=f(10, "bold"), padx=12, pady=5, cursor="hand2")
+                b.pack(side="left")
+                b.bind("<Button-1>", lambda e, v=value: self._set_farm_type(v))
+                self.farm_type_btns[value] = b
         self.action_var = tk.StringVar(value=self.action_values.get(mode.name, (mode.actions or ("",))[0]))
         if mode.actions:
             row = tk.Frame(inner, bg=C["panel"])
-            row.pack(fill="x", pady=(12, 0))
+            row.pack(fill="x", pady=(10 if mode.name == "Mob Farm" else 12, 0))
             tk.Label(row, text="Action", bg=C["panel"], fg=C["text"], font=f(10, "bold"),
                      width=10, anchor="w").pack(side="left")
             seg = tk.Frame(row, bg=C["field"], highlightthickness=1, highlightbackground=C["border"])
@@ -264,6 +280,8 @@ class App:
                                                  C["border"], fg=C["text"], size=10, padx=10, pady=5)
                     self.clicks_btn.pack(side="left", padx=(6, 0))
         self._set_action(self.action_var.get())
+        if mode.name == "Mob Farm":
+            self._set_farm_type(self.farm_type_var.get(), refresh=False)
 
     def _set_action(self, action):
         """Play/Record switch (only on tabs that have one)."""
@@ -283,6 +301,23 @@ class App:
                 vals = self.option_widget["values"]
                 self.option_var.set(vals[0] if vals else "")
 
+    def _set_farm_type(self, farm_type, refresh=True):
+        if self.running() or not self.farm_type_btns:
+            return
+        self.farm_type = farm_type
+        self.farm_type_var.set(farm_type)
+        for value, button in self.farm_type_btns.items():
+            on = value == farm_type
+            button.config(bg=C["accent"] if on else C["field"], fg="#ffffff" if on else C["muted"])
+        if farm_type == TIMED:
+            self._hide_clicks()
+            if self.clicks_btn is not None:
+                self.clicks_btn.pack_forget()
+        elif self.clicks_btn is not None and not self.clicks_btn.winfo_manager():
+            self.clicks_btn.pack(side="left", padx=(6, 0))
+        if refresh:
+            self._load_options()
+
     # ---- Mob Farm placement helper: red circles where the recording clicks -------------------
     def _toggle_clicks(self):
         if self.overlay.visible:
@@ -292,7 +327,9 @@ class App:
 
     def _show_clicks(self):
         name = self.option_var.get().strip()
-        points = click_points(name)
+        if self.current.name != "Mob Farm" or self.farm_type != ENEMY:
+            return
+        points = click_points(name, self.farm_type)
         if not points:
             self.log(f"'{name}' has no clicks to show." if name else "Pick a recording first.", tag="warn")
             return
@@ -321,8 +358,11 @@ class App:
         folder = self._option_folder()
         if folder is None or not isinstance(self.option_widget, ttk.Combobox):
             return
-        names = sorted(p.stem for p in folder.glob("*.json")
-                       if not p.stem.endswith("_home")) if folder.exists() else []  # _home = a route's home calibration
+        if self.current.name == "Mob Farm":
+            names = farm_names(self.farm_type)
+        else:
+            names = sorted(p.stem for p in folder.glob("*.json")
+                           if not p.stem.endswith("_home")) if folder.exists() else []
         self.option_widget["values"] = names
         recording = self.current.actions and self.action_var.get() == "Record"
         if not recording and self.option_var.get() not in names:
@@ -351,10 +391,11 @@ class App:
             return
         action = self.action_var.get() if mode_cls.actions else ""
         if mode_cls.option_kind == "farms":
+            farm_type = self.farm_type if mode_cls.name == "Mob Farm" else ENEMY
             if action == "Record" and not option:
                 self.log("Type a name for the new recording first.", tag="warn")
                 return
-            if action == "Record" and (FARMS_DIR / f"{option}.json").exists():
+            if action == "Record" and (FARMS_DIR / farm_type / f"{option}.json").exists():
                 self.log(f"'{option}' already exists - it will be replaced when you press F8.", tag="warn")
             if action == "Play" and not option:
                 self.log("Pick a recording first (switch to Record to make one).", tag="warn")
@@ -363,6 +404,7 @@ class App:
         self._hide_clicks()
         self.ctx = Context(load_config(), self.log, option)  # config is re-read every start
         self.ctx.action = action
+        self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else ENEMY
         self.raids_lbl.config(text="")
         self._set_running_ui(True)
         self.countdown_until = time.time() + START_DELAY
