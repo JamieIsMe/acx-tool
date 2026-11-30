@@ -144,13 +144,60 @@ class TestIconMatcher(unittest.TestCase):
             self.assertLess(float(np.mean(elapsed_ms)), 100.0)
 
 
+class TestProfilePaths(unittest.TestCase):
+    def test_routes_resolve_from_route_folders_with_profile_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_route = root / "shared" / "routes" / "Marines" / "Marines.json"
+            profile_root = root / "profiles" / "active"
+            profile_route = profile_root / "routes" / "Marines" / "Marines.json"
+            shared_route.parent.mkdir(parents=True)
+            profile_route.parent.mkdir(parents=True)
+            shared_route.write_text("[]", encoding="utf-8")
+            profile_route.write_text("[]", encoding="utf-8")
+
+            with mock.patch.object(core, "SHARED_DIR", root / "shared"), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_root):
+                self.assertEqual(core.route_path("Marines"), profile_route)
+                self.assertEqual(core.route_path("Marines.json"), profile_route)
+                self.assertEqual(core.route_names(), ["Marines"])
+                self.assertEqual(core.home_paths("Marines"), (
+                    profile_route.parent / "Marines_home.png",
+                    profile_route.parent / "Marines_home.json",
+                ))
+                with mock.patch.object(core, "profile_dir", return_value=None):
+                    self.assertEqual(core.route_path("Marines"), shared_route)
+
+    def test_identical_copied_profile_config_is_not_marked_as_overridden(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile_root = root / "profiles" / "Jamie"
+            profile_root.mkdir(parents=True)
+            config = {"afk": {"interval_min_sec": 60}, "match_confidence": 0.8}
+            (root / "shared").mkdir()
+            (root / "shared" / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            (profile_root / "config.json").write_text(json.dumps(config), encoding="utf-8")
+
+            with mock.patch.object(core, "SHARED_DIR", root / "shared"), \
+                    mock.patch.object(core, "CONFIG_PATH", root / "shared" / "config.json"), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_root):
+                self.assertEqual(core.load_config(), config)
+                self.assertEqual(core.overridden_paths(), set())
+
+    def test_recording_directory_requires_a_profile(self):
+        with mock.patch.object(core, "profile_dir", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Select a profile"):
+                core.save_dir("farms")
+
+
 class TestMobFarmMode(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.tmp_path = Path(self.tmp.name)
-        self.farms_dir = self.tmp_path / "farms"
+        self.profile_root = self.tmp_path / "profiles" / "active"
+        self.farms_dir = self.profile_root / "farms"
         self.images_dir = self.tmp_path / "images"
-        self.farms_dir.mkdir()
+        self.farms_dir.mkdir(parents=True)
         self.images_dir.mkdir()
         cv2.imwrite(str(self.images_dir / "leaving_combat.png"), np.full((20, 40, 3), 200, dtype=np.uint8))
 
@@ -158,10 +205,8 @@ class TestMobFarmMode(unittest.TestCase):
         cv2.imwrite(str(self.images_dir / "attack.png"), self.icon)
 
         self.patchers = [
-            mock.patch.object(mob_farm, "FARMS_DIR", self.farms_dir),
-            mock.patch.object(mob_farm, "ROOT", self.tmp_path),
-            mock.patch.object(mob_farm, "profile_dir", return_value=None),
-            mock.patch.object(mob_farm, "save_dir", side_effect=lambda kind: self.tmp_path / kind),
+            mock.patch.object(mob_farm, "profile_dir", return_value=self.profile_root),
+            mock.patch.object(mob_farm, "save_dir", side_effect=lambda kind: self.profile_root / kind),
             mock.patch.object(mob_farm, "data_path",
                               side_effect=lambda kind, name: self.tmp_path / kind / name),
             mock.patch.object(mob_farm, "inp", mock.MagicMock()),
@@ -231,19 +276,25 @@ class TestMobFarmMode(unittest.TestCase):
         self.assertEqual(mob_farm.recording_path("new_timed", mob_farm.ENEMY),
                          self.farms_dir / "enemy" / "new_timed.json")
 
-    def test_active_profile_recordings_override_shared_recordings(self):
-        self._write_farm("same_name", {"name": "same_name", "clicks": [[1, 2, "left"]]})
-        profile_root = self.tmp_path / "profiles" / "active"
-        profile_recording = profile_root / "farms" / "enemy" / "same_name.json"
-        profile_recording.parent.mkdir(parents=True)
+    def test_farms_are_profile_only(self):
+        profile_recording = self.farms_dir / "enemy" / "profile_farm.json"
+        profile_recording.parent.mkdir()
         profile_recording.write_text(
-            json.dumps({"name": "same_name", "clicks": [[3, 4, "right"]]}), encoding="utf-8"
+            json.dumps({"name": "profile_farm", "clicks": [[3, 4, "right"]]}), encoding="utf-8"
+        )
+        shared_recording = self.tmp_path / "farms" / "enemy" / "shared_farm.json"
+        shared_recording.parent.mkdir(parents=True)
+        shared_recording.write_text(
+            json.dumps({"name": "shared_farm", "clicks": [[1, 2, "left"]]}), encoding="utf-8"
         )
 
-        with mock.patch.object(mob_farm, "profile_dir", return_value=profile_root):
-            self.assertEqual(mob_farm.recording_path("same_name", mob_farm.ENEMY), profile_recording)
-            self.assertEqual(mob_farm.click_points("same_name"), [(3, 4, "1 R")])
-            self.assertIn("same_name", mob_farm.farm_names(mob_farm.ENEMY))
+        self.assertEqual(mob_farm.recording_path("profile_farm", mob_farm.ENEMY), profile_recording)
+        self.assertEqual(mob_farm.click_points("profile_farm"), [(3, 4, "1 R")])
+        self.assertEqual(mob_farm.farm_names(mob_farm.ENEMY), ["profile_farm"])
+        with mock.patch.object(mob_farm, "profile_dir", return_value=None):
+            self.assertEqual(mob_farm.farm_names(mob_farm.ENEMY), [])
+            self.assertIsNone(mob_farm.recording_path("shared_farm", mob_farm.ENEMY))
+            self.assertEqual(mob_farm.click_points("shared_farm"), [])
 
     def test_image_guide_includes_profile_captures_for_mob_farm(self):
         steps = guide_steps({"mob_farm": {"image": "leaving_combat.png", "enemy_image": "attack.png"}})

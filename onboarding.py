@@ -2,7 +2,7 @@
 
 Templates only match at the size they were captured at, so someone with a different screen or game window
 size captures their own. Each capture is saved into the active profile (profiles/<name>/images/), and the
-shared image in images/ keeps being used for anything you haven't captured.
+shared image in shared/images/ keeps being used for anything you haven't captured.
 
 Capture: get the game showing the thing, press Capture, switch to the game. After a countdown the screen
 is frozen full-screen; drag a box around the thing and press Enter.
@@ -15,7 +15,7 @@ from tkinter import ttk
 import pyautogui
 from PIL import Image, ImageTk
 
-from core import ROOT, Context, active_profile, load_config, profile_dir
+from core import ROOT, SHARED_DIR, Context, active_profile, load_config, profile_dir
 
 DELAY = 5  # seconds to switch to the game after pressing Capture / Test
 
@@ -192,7 +192,7 @@ class ImageGuide:
         top.pack(fill="x")
         tk.Label(top, text="Your images", bg=C["panel"], fg=C["text"], font=f(13, "bold")).pack(side="left")
         if not self.steps:
-            tk.Label(self.frame, text="No template images are set in config.json.", bg=C["panel"],
+            tk.Label(self.frame, text="No template images are set in shared/config.json.", bg=C["panel"],
                      fg=C["muted"], font=f(10)).pack(anchor="w", pady=(6, 0))
             return
         own = sum(has_own(s["file"]) for s in self.steps)
@@ -221,7 +221,7 @@ class ImageGuide:
         pics = tk.Frame(self.frame, bg=C["panel"])
         pics.pack(fill="x")
         mine = own_path(s["file"])
-        self._picture(pics, "Shared example", ROOT / "images" / s["file"], "none")
+        self._picture(pics, "Shared example", SHARED_DIR / "images" / s["file"], "none")
         self._picture(pics, "Yours", mine if has_own(s["file"]) else None,
                       "not captured: the shared one is used" if prof else "no profile picked")
 

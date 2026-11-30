@@ -33,13 +33,13 @@ jobs:
           --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32
           main.py
 
-      - name: Package exe with config, images and routes
+      - name: Package exe with shared data and profiles
         shell: pwsh
         run: |
           $name = if ($env:GITHUB_REF_TYPE -eq 'tag') { "ACX-Tool-$env:GITHUB_REF_NAME" } else { "ACX-Tool-test-build" }
           New-Item -ItemType Directory -Force -Path package/ACX-Tool | Out-Null
-          Copy-Item dist/ACX-Tool.exe, config.json, README.md -Destination package/ACX-Tool/
-          Copy-Item images, routes -Destination package/ACX-Tool/ -Recurse
+          Copy-Item dist/ACX-Tool.exe, README.md -Destination package/ACX-Tool/
+          Copy-Item shared -Destination package/ACX-Tool/ -Recurse
           if (Test-Path profiles) { Copy-Item profiles -Destination package/ACX-Tool/ -Recurse }
           Compress-Archive -Path package/ACX-Tool -DestinationPath "$name.zip"
           "ZIP=$name.zip" >> $env:GITHUB_ENV

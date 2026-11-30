@@ -20,11 +20,12 @@ import pyautogui
 
 import sys
 
-# Where config.json, images/ and routes/ live: next to the .exe when packaged with PyInstaller
+# Where shared/ and profiles/ live: next to the .exe when packaged with PyInstaller
 # (a one-file .exe runs from a temporary folder that's deleted on exit), otherwise next to this file.
 ROOT = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
-CONFIG_PATH = ROOT / "config.json"
-ROUTES_DIR = ROOT / "routes"
+SHARED_DIR = ROOT / "shared"
+CONFIG_PATH = SHARED_DIR / "config.json"
+ROUTES_DIR = SHARED_DIR / "routes"
 PROFILES_DIR = ROOT / "profiles"
 LOCAL_PATH = ROOT / "local.json"  # this computer's own choices (which profile), not shared through git
 OPPOSITE = {"w": "s", "s": "w", "a": "d", "d": "a"}
@@ -47,10 +48,9 @@ SCALE = _shot_w / pyautogui.size()[0]
 
 
 # ---- profiles ----------------------------------------------------------------------------------------
-# Each person can have profiles/<name>/ with their own config.json (only the values they change, merged
-# over the shared config.json), images/, routes/ and farms/. A file missing from the profile comes from
-# the shared folder, so a profile only needs what differs (e.g. templates for another screen size).
-# No profile ("") works exactly like the shared folders alone.
+# Each person can have profiles/<name>/ with their own config.json, images/, routes/ and farms/.
+# Images and routes fall back to shared/ when absent from a profile. Farms are always profile-specific.
+# No profile ("") can use shared images/routes but cannot record or play Mob Farm sequences.
 
 def _read_local():
     try:
@@ -103,27 +103,47 @@ def profile_dir():
 
 
 def data_path(kind, name):
-    """A file in images/, routes/ or farms/: the profile's copy if it has one, otherwise the shared one."""
+    """Resolve a profile image/route first, then its shared counterpart."""
+    if kind not in ("images", "routes"):
+        raise ValueError(f"{kind!r} is not shared profile data")
     p = profile_dir()
     if p is not None and name:
         own = p / kind / name
         if own.is_file():
             return own
-    return ROOT / kind / (name or "")
+    return SHARED_DIR / kind / (name or "")
 
 
 def save_dir(kind):
-    """Where new recordings go: the profile's folder, or the shared one with no profile."""
+    """Return a profile-only recording directory."""
+    if kind not in ("routes", "farms"):
+        raise ValueError(f"{kind!r} is not a recording directory")
     p = profile_dir()
-    d = p / kind if p is not None else ROOT / kind
+    if p is None:
+        raise RuntimeError("Select a profile before recording.")
+    d = p / kind
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def data_names(kind, pattern="*.json"):
-    """File names (without extension) in the shared folder and the profile's, combined."""
-    dirs = [ROOT / kind] + ([profile_dir() / kind] if profile_dir() is not None else [])
-    return sorted({f.stem for d in dirs if d.is_dir() for f in d.glob(pattern)})
+def route_path(route_name):
+    """Resolve a route name (or legacy filename) to its route-folder JSON."""
+    name = Path(route_name).stem
+    return data_path("routes", str(Path(name) / f"{name}.json"))
+
+
+def route_names():
+    """List route folders containing their matching route JSON, profile first then shared."""
+    roots = [SHARED_DIR / "routes"]
+    p = profile_dir()
+    if p is not None:
+        roots.insert(0, p / "routes")
+    return sorted({
+        folder.name
+        for root in roots if root.is_dir()
+        for folder in root.iterdir()
+        if folder.is_dir() and (folder / f"{folder.name}.json").is_file()
+    })
 
 
 def _merge(base, over):
@@ -217,7 +237,9 @@ def overridden_paths():
     if p is None or not (p / "config.json").is_file():
         return set()
     with open(p / "config.json", encoding="utf-8") as f:
-        return {path for path, _ in _leaves(json.load(f))}
+        own = json.load(f)
+    shared = shared_config()
+    return {path for path, value in _leaves(own) if _get(shared, path) != value}
 
 
 class Context:
@@ -312,7 +334,7 @@ class Context:
 
     # ---- screen --------------------------------------------------------
     def find(self, image_name, confidence=None):
-        """Return (x, y) of an image from images/ on screen, or None."""
+        """Return (x, y) of a profile/shared image on screen, or None."""
         if not image_name:
             return None
         path = data_path("images", image_name)
@@ -419,7 +441,7 @@ class HUD:
     The skull and map-pin icons are found on screen; the number next to each one is
     watched for changes. No text reading needed:
       - enemies number changed  -> something died (or spawned): fighting is happening
-      - enemies number == 0     -> compared against images/hud_enemies_zero.png
+      - enemies number == 0     -> compared against the HUD zero template
       - room number changed     -> we walked into the next room
     """
 
@@ -474,8 +496,9 @@ class HUD:
 
 
 # ---- homing (raids spawn you at random spots) ---------------------------------------------------------
-# Routes start from a "home" spot. Recording saves a picture taken there (routes/<route>_home.png) and how
-# much the view moves per second of D and W (routes/<route>_home.json). To get home, the screen is compared
+# Routes start from a "home" spot. Recording saves a picture taken there
+# (routes/<route>/<route>_home.png) and how much the view moves per second of D and W
+# (routes/<route>/<route>_home.json). To get home, the screen is compared
 # with that picture: matching scenery points show whether the view is shifted sideways (you're left/right
 # of home) or smaller/bigger (behind/in front). Small moves, re-checking after each, so it never walks blind.
 
@@ -494,8 +517,12 @@ _WORK_W = 960
 
 
 def home_paths(route_name, saving=False):
-    """A route's home files sit next to the route: in the profile if the profile has that route."""
-    d = save_dir("routes") if saving else data_path("routes", f"{route_name}.json").parent
+    """A route's home files sit beside its JSON in the profile or shared route folder."""
+    if saving:
+        d = save_dir("routes") / route_name
+        d.mkdir(parents=True, exist_ok=True)
+    else:
+        d = route_path(route_name).parent
     return d / f"{route_name}_home.png", d / f"{route_name}_home.json"
 
 

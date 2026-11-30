@@ -16,7 +16,7 @@ class AFKMode(Mode):
 
     def info(self, config):
         a = config.get("afk", {})
-        return f"Clicks every {a.get('interval_min_sec', 60)}-{a.get('interval_max_sec', 300)} seconds (change in config.json)"
+        return f"Clicks every {a.get('interval_min_sec', 60)}-{a.get('interval_max_sec', 300)} seconds (change in shared/config.json)"
 
     def run(self, ctx):
         s = self.settings(ctx)

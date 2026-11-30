@@ -4,8 +4,8 @@ A small always-on-top window for automating Anime Champions X. Pick a mode tab, 
 
 ## Download (no Python needed)
 Grab the latest `ACX-Tool-vX.Y.Z.zip` from the [Releases](../../releases) page, unzip it anywhere and run
-**ACX-Tool.exe**. Keep `config.json`, `images/` and `routes/` next to the `.exe`: that's where it reads its
-settings and saves your recorded routes.
+**ACX-Tool.exe**. Keep the `shared/` and `profiles/` folders next to the `.exe`. Shared settings, templates,
+and routes live in `shared/`; each person's recordings and overrides live under `profiles/<name>/`.
 
 Windows may show "Windows protected your PC" the first time, because the `.exe` isn't code-signed. Click
 **More info -> Run anyway**. Some antivirus tools also flag apps that simulate key presses; that's a false positive.
@@ -48,14 +48,15 @@ top of the window (the choice is remembered in `local.json`, which isn't shared)
 
 | In `profiles/<name>/` | What it does |
 |---|---|
-| `config.json` | Only the values you change, e.g. `{"afk": {"interval_max_sec": 120}}`. It's merged over the shared `config.json`. |
-| `images/` | Your own captures of any template. Ones you don't have come from the shared `images/`. |
-| `routes/`, `farms/` | Your recordings. The lists show the shared ones plus yours, and yours win on the same name. |
+| `config.json` | Your settings, merged over `shared/config.json`. |
+| `images/` | Your own captures of any template. Ones you don't have come from `shared/images/`. |
+| `routes/<name>/` | Your route JSON and home-calibration files. Missing routes come from `shared/routes/<name>/`. |
+| `farms/` | Your Mob Farm recordings. Farms are profile-only; there is no shared farms folder. |
 
 The **⚙ Settings** tab edits all of these values. With a profile picked, it saves only what you change
-into that profile's `config.json`; with **Shared** it edits the shared `config.json`. New recordings are saved
-into the active profile. **Shared** means no profile: only the shared folders are
-used, as before. To make a profile, press **+ New** next to the dropdown and type a name (or create the folder,
+into that profile's `config.json`; with **Shared** it edits `shared/config.json`. New recordings are saved
+into the active profile. **Shared** means no profile: shared images and routes are available, but Mob Farm
+recording/playback and route recording require a selected profile. To make a profile, press **+ New** next to the dropdown and type a name (or create the folder,
 e.g. `profiles/bob/`, yourself).
 Commit your profile folder to share it; keep personal values in it rather than in the shared `config.json`.
 
@@ -67,13 +68,13 @@ Choose **Timed Replay** or **Enemy Detection** in the Mob Farm tab, then choose 
 - **Enemy Detection** records click positions in mob order. Playback waits for `leaving_combat.png` after
   each click before moving on, and can check for a respawned enemy using `attack.png`.
 
-Recordings are kept separate in `farms/timed/` and `farms/enemy/`. Existing flat recordings in `farms/`
-remain available in the mode matching their format. In a profile, new recordings are saved under that
-profile's `farms/` folder. Clicks replay at the recorded screen positions, so keep the Roblox window and
-camera aligned with where they were recorded.
+Recordings are kept separate in `profiles/<name>/farms/timed/` and
+`profiles/<name>/farms/enemy/`. Older flat recordings inside a profile remain available in the mode matching
+their format. Clicks replay at the recorded screen positions, so keep the Roblox window and camera aligned
+with where they were recorded.
 
-Enemy Detection uses `mob_farm` settings in `config.json`. If `enemy_check` is enabled (default) and
-`images/attack.png` exists, the tool checks each mob's position and waits up to `respawn_wait_sec`
+Enemy Detection uses `mob_farm` settings in `shared/config.json`. If `enemy_check` is enabled (default) and
+`shared/images/attack.png` or the profile override exists, the tool checks each mob's position and waits up to `respawn_wait_sec`
 (default 30s) for an enemy to return. It waits for the previous `leaving_combat.png` banner to clear
 before watching for the next kill. Select your profile and use the **Images** tab to capture your own
 `leaving_combat.png` and `attack.png` templates if either is missing or does not match your screen.
@@ -89,7 +90,7 @@ Start. The circles don't block the mouse, and they disappear when you press Star
 ## Setting up Raid mode (one-time)
 
 ### 1. Template images
-Almost everything is already cropped from your screenshots and included in `images/`:
+Almost everything is already cropped from your screenshots and included in `shared/images/`:
 - **Raid HUD:** `hud_skull.png`, `hud_room_icon.png`, `hud_enemies_zero.png`
 - **Cards:** `card_title.png`, `next_stage.png`
 - **End of raid:** `results_button.png`, `retry.png` (yellow), `retry_confirm.png` (green), `retry_title.png`,
@@ -108,12 +109,13 @@ once you've spawned, or press Start on the end screen.
 A raid is **Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss**. You record the whole thing in one go:
 
 1. Open the **Record Route** tab and type the map name (e.g. `Marines` or `Curse City`) into **Map name**.
-   It's saved as `routes/<name>.json` and then appears in the Raid tab's **Route** dropdown.
+   It's saved under `profiles/<name>/routes/<name>/` with the route JSON and home-calibration files, then
+   appears in the Raid tab's **Route** dropdown. Routes also fall back to `shared/routes/<name>/`.
 2. Join that raid. Raids spawn you at random spots, so routes start from a **home spot** you choose: open
    ground in the square, with the castle street in view, that every spawn can walk to without going near
    water. Walk there, press **Start** and click back into Roblox. Keep your hands off the keyboard: the tool
-   saves a picture of the view (`routes/<name>_home.png`), takes a few short steps to learn how the view moves
-   (`routes/<name>_home.json`), and walks back home. Start walking when the log says **Go!**
+   saves a picture of the view (`<name>_home.png`), takes a few short steps to learn how the view moves
+   (`<name>_home.json`), and walks back home. Start walking when the log says **Go!**
 3. Play normally with **W A S D** only. **Don't rotate the camera**, because the replay depends on the camera
    facing the same way it did when you recorded.
 4. When you reach a room and stop to fight, **stop moving and press F6**. The waiting time is cut out of the
@@ -123,7 +125,7 @@ A raid is **Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss*
    "Stage change #N marked". F7 does the same by hand if it's ever missed. Leave the keys alone after
    Next Stage: for Stages 2 and 3 the tool walks you home again, then says **Go!** The boss stage
    always spawns you in the same place, so there's no homing there.
-6. Repeat for each stage. In the boss room press **F6**, then **F8** to save to `routes/<map>.json`.
+6. Repeat for each stage. In the boss room press **F6**, then **F8** to save the route in its profile folder.
 
 All stages share the same 4 rooms, so by default (`raid.reuse_first_stage`) Raid mode replays your
 **Stage 1** path for all three stages and only uses the boss part from the end of the recording. You still
@@ -132,7 +134,7 @@ play the whole raid while recording, but only Stage 1 and the walk to the boss n
 During playback, Raid mode walks home at the start of Stages 1–3 by comparing the screen with the home
 picture: scenery shifted sideways means you're left or right of home, smaller or bigger means behind or in
 front. It takes small steps and checks after each one (it jumps if it gets caught on something), so it never
-walks blind. The log shows "Home (5 moves, 4.6s)". Settings are under `raid.home` in `config.json`. A route
+walks blind. The log shows "Home (5 moves, 4.6s)". Settings are under `raid.home` in `shared/config.json`. A route
 recorded without a home spot plays from wherever you spawned.
 
 When you save, the log should show **3 stage changes**. If it shows a different number, it warns you to
@@ -144,13 +146,13 @@ are `slot_dx` (one entry per card, left to right, measured in widths of the "Cho
 `card_title.png` and `next_stage.png` are already included.
 
 ### 3. The "0 enemies" image
-`images/hud_enemies_zero.png` is already included, cropped from your boss-stage screenshot. If rooms aren't
+`shared/images/hud_enemies_zero.png` is already included, cropped from your boss-stage screenshot. If rooms aren't
 being detected as clear, take a screenshot in a cleared room (e.g. **Win+Shift+S**), crop the "0" next to the
 skull, and save it over `hud_enemies_zero.png`.
 
 Raid mode uses that image to know a room is clear. If the enemies number stops changing for 6 seconds
 (`stall_seconds`), it assumes enemies are out of range. It then walks a small expanding square to pull them
-in, and walks back once the room is clear. You can tune all of this in `config.json` → `raid.fight`.
+in, and walks back once the room is clear. You can tune all of this in `shared/config.json` → `raid.fight`.
 
 ### 4. Run
 Open the **Raid** tab, pick your route from the **Route** dropdown (↻ refreshes the list after recording a
@@ -173,7 +175,7 @@ from . import Mode, register
 class MyMode(Mode):
     name = "My Mode"
     description = "What it does."
-    config_key = "my_mode"          # optional section in config.json
+    config_key = "my_mode"          # optional section in shared/config.json
     order = 4                       # tab position
     option_kind = "text"            # None, "text" (text box) or "routes" (route dropdown)
     option_label = "Target"         # label next to the box; the value arrives as ctx.option

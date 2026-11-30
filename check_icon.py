@@ -5,7 +5,7 @@ import time
 import cv2
 import pyautogui
 
-from core import Context, data_path, load_config
+from core import ROOT, Context, data_path, load_config
 from icon import IconMatcher
 from modes.mob_farm import DEFAULTS, search_region
 
@@ -39,7 +39,7 @@ def main():
     else:
         print(f"NOT FOUND in region {region} — best score: {score:.3f} (min {s['enemy_min_score']})")
 
-    out = ROOT / "images" / "debug_icon.png"
+    out = ROOT / "debug_icon.png"
     cv2.imwrite(str(out), bgr)
     print(f"Saved {out}")
 

@@ -1,8 +1,8 @@
 """Record Route: play a raid yourself once and save your movement for Raid mode to replay.
 
 Raids spawn you at random spots, so routes start from a "home" spot you choose. Walk there, then
-press Start: the tool saves a picture of the view (routes/<Map>_home.png) and takes a few short steps
-to learn how the view moves (routes/<Map>_home.json). After Stages 2 and 3 load it walks you back home
+press Start: the tool saves a picture of the view (routes/<Map>/<Map>_home.png) and takes a few short steps
+to learn how the view moves (routes/<Map>/<Map>_home.json). After Stages 2 and 3 load it walks you back home
 by watching the screen. The boss stage always spawns you in the same place, so no homing there.
 Keep your hands off the keyboard until it says go.
 
@@ -12,10 +12,11 @@ Controls while recording:
                       The waiting time after F6 is cut out; Raid mode fights there instead.
   F7               -> "next stage" marker. Usually NOT needed: when the recorder sees the
                       Next Stage button, it adds this marker automatically at your next move.
-  F8 / Stop        -> finish and save to routes/<Option>.json
+  F8 / Stop        -> finish and save to profiles/<name>/routes/<Option>/<Option>.json
 """
 
 import json
+import re
 import time
 
 from pynput import keyboard
@@ -47,7 +48,10 @@ class RecordRouteMode(Mode):
     option_label = "Map name"
 
     def run(self, ctx):
-        map_name = ctx.option or "unnamed_map"
+        map_name = re.sub(r'[<>:"/\\|?*]', "", ctx.option or "unnamed_map").strip().strip(".")
+        if not map_name:
+            ctx.log("Enter a valid map name before recording.")
+            return
         events, held = [], set()
         st = {"start": None, "offset": 0.0, "paused_at": None, "stage_pending": False, "cooldown": 0.0,
               "auto": False, "old_room": None, "pending_since": 0.0}
@@ -166,7 +170,9 @@ class RecordRouteMode(Mode):
         if not events:
             ctx.log("Nothing recorded; not saving.")
             return
-        out = save_dir("routes") / f"{map_name}.json"
+        route_dir = save_dir("routes") / map_name
+        route_dir.mkdir(parents=True, exist_ok=True)
+        out = route_dir / f"{map_name}.json"
         with open(out, "w", encoding="utf-8") as f:
             json.dump({"map": map_name, "recorded": time.strftime("%Y-%m-%d %H:%M"), "events": events}, f, indent=1)
         stops = sum(e[1] == "fight" for e in events)

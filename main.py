@@ -14,7 +14,8 @@ from tkinter import simpledialog, ttk
 
 from pynput import keyboard
 
-from core import (ROOT, Context, active_profile, create_profile, data_names, list_profiles, load_config,
+from core import (ROOT, Context, active_profile, create_profile, list_profiles, load_config,
+                  route_names,
                   overridden_paths, save_config, save_dir, set_profile)
 from modes import MODES
 from modes.mob_farm import ENEMY, TIMED, click_points, farm_names
@@ -178,7 +179,7 @@ class App:
             return
         self._list_profiles()
         self.profile_var.set(made)
-        self.log(f"Profile: {made} (new: profiles/{made}/). Add a config.json or images/ there for what differs.")
+        self.log(f"Profile: {made} (new: profiles/{made}/). Add config.json or images/ there for overrides.")
         self._refresh_view()
 
     def _pick_profile(self):
@@ -321,7 +322,7 @@ class App:
         else:
             self._build_settings()
 
-    # ---- Settings tab: edit config.json (or the active profile's changes to it) ---------------
+    # ---- Settings tab: edit shared/config.json (or the active profile's changes to it) --------
     def _toggle_show_all(self):
         self.settings_show_all = not self.settings_show_all
         self._build_settings()
@@ -341,9 +342,9 @@ class App:
         FlatButton(top, "Show fewer" if self.settings_show_all else "Show all", self._toggle_show_all, C["panel"],
                    C["field"], fg=C["muted"], size=9, padx=10, pady=5, bold=False).pack(side="right", padx=(0, 6))
         prof = active_profile()
-        where = (f"Saving to profile '{prof}'. Only values that differ from the shared config.json are stored "
+        where = (f"Saving to profile '{prof}'. Only values that differ from shared/config.json are stored "
                  f"there (marked ●); set one back to the shared value to drop it." if prof else
-                 "Saving to the shared config.json (no profile picked).")
+                 "Saving to shared/config.json (no profile picked).")
         tk.Label(inner, text=where, bg=C["panel"], fg=C["muted"], font=f(9), wraplength=520,
                  justify="left").pack(anchor="w", pady=(4, 0))
         # Save results show here too: the activity log is mostly off-screen while Settings is open.
@@ -613,8 +614,7 @@ class App:
         if self.current.name == "Mob Farm":
             names = farm_names(self.farm_type)
         else:
-            # Shared recordings plus the profile's own. _home = a route's home calibration, not a route.
-            names = [n for n in data_names(kind) if not n.endswith("_home")]
+            names = route_names()
         self.option_widget["values"] = names
         recording = self.current.actions and self.action_var.get() == "Record"
         if not recording and self.option_var.get() not in names:
@@ -640,6 +640,12 @@ class App:
             return
         if mode_cls.option_kind == "text" and not option:
             self.log(f"Enter a {mode_cls.option_label.lower() or 'value'} first.", tag="warn")
+            return
+        if mode_cls.option_kind == "farms" and not active_profile():
+            self.log("Select a profile before recording or playing Mob Farm sequences.", tag="warn")
+            return
+        if mode_cls.name == "Record Route" and not active_profile():
+            self.log("Select a profile before recording a route.", tag="warn")
             return
         action = self.action_var.get() if mode_cls.actions else ""
         if mode_cls.option_kind == "farms":

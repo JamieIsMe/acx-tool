@@ -1,8 +1,8 @@
 """Mob Farm offers timed input replay and enemy-detection farming.
 
-Timed recordings save keys, mouse clicks, and timing under farms/timed/. Enemy recordings save
-click positions under farms/enemy/ and advance after the leaving-combat image appears. Compatible
-recordings from older versions remain readable in the farms/ root.
+Timed recordings save keys, mouse clicks, and timing under the active profile's farms/timed/. Enemy
+recordings save click positions under the active profile's farms/enemy/ and advance after the leaving-combat image appears.
+Compatible flat recordings inside the active profile remain readable.
 """
 
 import json
@@ -12,11 +12,10 @@ import time
 import pyautogui
 from pynput import keyboard, mouse
 
-from core import ROOT, data_path, inp, profile_dir, save_dir
+from core import data_path, inp, profile_dir, save_dir
 from icon import IconMatcher
 from . import Mode, register
 
-FARMS_DIR = ROOT / "farms"
 TIMED = "timed"
 ENEMY = "enemy"
 
@@ -74,14 +73,16 @@ def safe_name(name):
 
 
 def farm_dirs():
-    """Return profile and shared recording folders, preferring the active profile."""
+    """Return only the active profile's recording folder."""
     profile = profile_dir()
-    return ([profile / "farms"] if profile is not None else []) + [FARMS_DIR]
+    return [profile / "farms"] if profile is not None else []
 
 
 def recording_path(name, farm_type):
-    """Prefer a mode-specific recording; fall back to compatible pre-split recordings."""
+    """Find a mode-specific or legacy recording inside the active profile only."""
     dirs = farm_dirs()
+    if not dirs:
+        return None
     for folder in dirs:
         specific = folder / farm_type / f"{name}.json"
         if specific.exists():
@@ -94,7 +95,7 @@ def recording_path(name, farm_type):
 
 
 def farm_names(farm_type):
-    """List recordings for a mode, including compatible recordings from the old flat folder."""
+    """List this profile's recordings for a mode, including legacy flat files."""
     names = set()
     for folder in farm_dirs():
         mode_folder = folder / farm_type
@@ -120,7 +121,7 @@ def click_points(name, farm_type=ENEMY):
     """Where a recording clicks, in order: [(x, y, label)]. Right clicks are labelled e.g. '2 R'.
     Empty list if the recording doesn't exist."""
     path = recording_path(name, farm_type)
-    if not name or not path.exists():
+    if not name or path is None or not path.exists():
         return []
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
@@ -253,6 +254,9 @@ class MobFarmMode(Mode):
     def play(self, ctx, farm_type=ENEMY):
         name = ctx.option
         path = recording_path(name, farm_type)
+        if path is None:
+            ctx.log("Select a profile before playing Mob Farm recordings.")
+            return
         if not path.exists():
             ctx.log(f"No recording called '{name}'.")
             return

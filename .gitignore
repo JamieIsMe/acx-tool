@@ -1,12 +1,13 @@
 __pycache__/
 *.pyc
 helper_log.txt
-images/*_full.png
-images/debug_*.png
+debug_*.png
+shared/images/*_full.png
+shared/images/debug_*.png
 build/
 dist/
 package/
 *.spec
-images/unranked_cards/
+shared/images/unranked_cards/
 /AGENTS.md
 local.json

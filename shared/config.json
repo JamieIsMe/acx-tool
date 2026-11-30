@@ -35,19 +35,19 @@
     "maps": {
       "Marines": {
         "select_image": "map_marines.png",
-        "route": "Marines.json"
+        "route": "Marines"
       },
       "Curse City": {
         "select_image": "map_curse_city.png",
-        "route": "Curse City.json"
+        "route": "Curse City"
       },
       "Map 3": {
         "select_image": "map3_button.png",
-        "route": "Map 3.json"
+        "route": "Map 3"
       },
       "Map 4": {
         "select_image": "map4_button.png",
-        "route": "Map 4.json"
+        "route": "Map 4"
       }
     },
     "images": {

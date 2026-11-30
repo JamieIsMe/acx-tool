@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from core import HUD, OPPOSITE, ROOT, Homing, data_path
+from core import HUD, OPPOSITE, ROOT, Homing, route_path
 from . import Mode, register
 
 
@@ -48,7 +48,7 @@ def _split(events):
 def load_route(file, reuse_first_stage=False, stages=3):
     """Load a recorded route. With reuse_first_stage, every stage replays Stage 1's path
     (all stages share the same rooms) and only the boss part is taken from after the last stage marker."""
-    with open(data_path("routes", file), encoding="utf-8") as f:
+    with open(route_path(file), encoding="utf-8") as f:
         segments = _split(json.load(f)["events"])
     if not reuse_first_stage:
         return segments
@@ -93,7 +93,7 @@ class RaidMode(Mode):
         if ctx.option:
             # The route picked in the app. Routes not listed in config.json still work
             # (they just can't be picked from the raid lobby menu).
-            maps = {ctx.option: maps.get(ctx.option, {"route": f"{ctx.option}.json", "select_image": None})}
+            maps = {ctx.option: maps.get(ctx.option, {"route": ctx.option, "select_image": None})}
         self.hud = HUD(ctx)
         self.raids = 0
         self._auto_checked = 0.0
@@ -102,7 +102,7 @@ class RaidMode(Mode):
         self.in_boss_stage = self.boss_seen = self.boss_dead = False
         current = ctx.option if ctx.option in maps else None
         if current is None:
-            recorded = [n for n, m in maps.items() if data_path("routes", m["route"]).exists()]
+            recorded = [n for n, m in maps.items() if route_path(m["route"]).is_file()]
             current = recorded[0] if len(recorded) == 1 else None
         ctx.log(f"Raid mode on. Maps: {', '.join(maps)}")
 
@@ -143,7 +143,7 @@ class RaidMode(Mode):
         if img.get("open_raids") and ctx.click_image(img["open_raids"]):
             ctx.sleep(1.0)
         for name, m in maps.items():  # dict order = priority
-            if not data_path("routes", m["route"]).exists():
+            if not route_path(m["route"]).is_file():
                 continue
             if ctx.click_image(m["select_image"]):
                 ctx.log(f"Selected map: {name}")
@@ -271,7 +271,7 @@ class RaidMode(Mode):
         info = f"match {score:.2f}, sword brightness {sword:.0f}, ring glow {glow:.2f}"
         try:
             from PIL import Image
-            Image.fromarray(rgb).save(ROOT / "images" / "debug_auto.png")
+            Image.fromarray(rgb).save(ROOT / "debug_auto.png")
         except Exception:
             pass
 
