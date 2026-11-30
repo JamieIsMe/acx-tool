@@ -25,6 +25,8 @@ import sys
 ROOT = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 CONFIG_PATH = ROOT / "config.json"
 ROUTES_DIR = ROOT / "routes"
+PROFILES_DIR = ROOT / "profiles"
+LOCAL_PATH = ROOT / "local.json"  # this computer's own choices (which profile), not shared through git
 OPPOSITE = {"w": "s", "s": "w", "a": "d", "d": "a"}
 
 pyautogui.FAILSAFE = False  # stopping is done with F8 / the Stop button, not the screen corners
@@ -44,9 +46,178 @@ _shot_w = pyautogui.screenshot().size[0]
 SCALE = _shot_w / pyautogui.size()[0]
 
 
-def load_config():
+# ---- profiles ----------------------------------------------------------------------------------------
+# Each person can have profiles/<name>/ with their own config.json (only the values they change, merged
+# over the shared config.json), images/, routes/ and farms/. A file missing from the profile comes from
+# the shared folder, so a profile only needs what differs (e.g. templates for another screen size).
+# No profile ("") works exactly like the shared folders alone.
+
+def _read_local():
+    try:
+        return json.loads(LOCAL_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def list_profiles():
+    if not PROFILES_DIR.is_dir():
+        return []
+    return sorted(p.name for p in PROFILES_DIR.iterdir() if p.is_dir() and not p.name.startswith("."))
+
+
+_profile = _read_local().get("profile", "")
+if _profile not in list_profiles():
+    _profile = ""
+
+
+def active_profile():
+    return _profile
+
+
+def set_profile(name):
+    """Switch profile ("" = none) and remember it in local.json."""
+    global _profile
+    _profile = name if name in list_profiles() else ""
+    local = _read_local()
+    local["profile"] = _profile
+    try:
+        LOCAL_PATH.write_text(json.dumps(local, indent=1), encoding="utf-8")
+    except Exception:
+        pass
+    return _profile
+
+
+def create_profile(name):
+    """Make profiles/<name>/ and switch to it. Returns the name used, or "" if it isn't a usable name."""
+    import re
+
+    name = re.sub(r'[<>:"/\\|?*]', "", name or "").strip().strip(".")
+    if not name:
+        return ""
+    (PROFILES_DIR / name).mkdir(parents=True, exist_ok=True)
+    return set_profile(name)
+
+
+def profile_dir():
+    return PROFILES_DIR / _profile if _profile else None
+
+
+def data_path(kind, name):
+    """A file in images/, routes/ or farms/: the profile's copy if it has one, otherwise the shared one."""
+    p = profile_dir()
+    if p is not None and name:
+        own = p / kind / name
+        if own.is_file():
+            return own
+    return ROOT / kind / (name or "")
+
+
+def save_dir(kind):
+    """Where new recordings go: the profile's folder, or the shared one with no profile."""
+    p = profile_dir()
+    d = p / kind if p is not None else ROOT / kind
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def data_names(kind, pattern="*.json"):
+    """File names (without extension) in the shared folder and the profile's, combined."""
+    dirs = [ROOT / kind] + ([profile_dir() / kind] if profile_dir() is not None else [])
+    return sorted({f.stem for d in dirs if d.is_dir() for f in d.glob(pattern)})
+
+
+def _merge(base, over):
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def shared_config():
     with open(CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_config():
+    cfg = shared_config()
+    p = profile_dir()
+    if p is not None and (p / "config.json").is_file():
+        with open(p / "config.json", encoding="utf-8") as f:
+            cfg = _merge(cfg, json.load(f))
+    return cfg
+
+
+_MISSING = object()
+
+
+def _leaves(d, path=()):
+    for k, v in d.items():
+        if isinstance(v, dict) and v:
+            yield from _leaves(v, path + (k,))
+        else:
+            yield path + (k,), v
+
+
+def _get(d, path):
+    for k in path:
+        if not isinstance(d, dict) or k not in d:
+            return _MISSING
+        d = d[k]
+    return d
+
+
+def _set(d, path, value):
+    for k in path[:-1]:
+        if not isinstance(d.get(k), dict):
+            d[k] = {}
+        d = d[k]
+    d[path[-1]] = value
+
+
+def _drop(d, path):
+    """Remove a value, and any sections it leaves empty."""
+    if len(path) == 1:
+        d.pop(path[0], None)
+        return
+    sub = d.get(path[0])
+    if isinstance(sub, dict):
+        _drop(sub, path[1:])
+        if not sub:
+            d.pop(path[0])
+
+
+def _write_json(path, data):
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def save_config(new):
+    """Save an edited copy of the whole (merged) config. With no profile it becomes the shared config.json.
+    With a profile, only the values that differ from the shared config.json go in the profile's config.json,
+    so later changes to the shared file still reach the profile. Returns the file written."""
+    p = profile_dir()
+    if p is None:
+        _write_json(CONFIG_PATH, new)
+        return CONFIG_PATH
+    shared = shared_config()
+    out = p / "config.json"
+    own = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
+    for path, value in _leaves(new):
+        if _get(shared, path) == value:
+            _drop(own, path)
+        else:
+            _set(own, path, value)
+    p.mkdir(parents=True, exist_ok=True)
+    _write_json(out, own)
+    return out
+
+
+def overridden_paths():
+    """Setting paths (tuples of keys) the active profile changes."""
+    p = profile_dir()
+    if p is None or not (p / "config.json").is_file():
+        return set()
+    with open(p / "config.json", encoding="utf-8") as f:
+        return {path for path, _ in _leaves(json.load(f))}
 
 
 class Context:
@@ -144,7 +315,7 @@ class Context:
         """Return (x, y) of an image from images/ on screen, or None."""
         if not image_name:
             return None
-        path = ROOT / "images" / image_name
+        path = data_path("images", image_name)
         if not path.is_file():
             return None
         try:
@@ -159,7 +330,7 @@ class Context:
 
     def locate_box(self, image_name, confidence=None):
         """Return (x, y, w, h) of an image on screen in click coordinates, or None."""
-        path = ROOT / "images" / (image_name or "")
+        path = data_path("images", image_name)
         if not image_name or not path.is_file():
             return None
         try:
@@ -185,7 +356,7 @@ class Context:
         screen = cv2.cvtColor(np.array(pyautogui.screenshot()), cv2.COLOR_RGB2GRAY)
         best = (0.0, None)
         for name in image_names:
-            t0 = cv2.imread(str(ROOT / "images" / name), cv2.IMREAD_GRAYSCALE)
+            t0 = cv2.imread(str(data_path("images", name)), cv2.IMREAD_GRAYSCALE)
             if t0 is None:
                 continue
             for sc in scales:
@@ -267,7 +438,7 @@ class HUD:
             return False
         self.enemies_region = self._number_region(sk, c["enemies_width"])
         self.room_region = self._number_region(pin, c["room_width"])
-        zero = ROOT / "images" / c["enemies_zero"]
+        zero = data_path("images", c["enemies_zero"])
         if zero.is_file():
             from PIL import Image
             self._zero = np.array(Image.open(zero).convert("L"))
@@ -322,8 +493,10 @@ HOME_DEFAULTS = {
 _WORK_W = 960
 
 
-def home_paths(route_name):
-    return ROUTES_DIR / f"{route_name}_home.png", ROUTES_DIR / f"{route_name}_home.json"
+def home_paths(route_name, saving=False):
+    """A route's home files sit next to the route: in the profile if the profile has that route."""
+    d = save_dir("routes") if saving else data_path("routes", f"{route_name}.json").parent
+    return d / f"{route_name}_home.png", d / f"{route_name}_home.json"
 
 
 def _scenery_mask(shape):
@@ -398,8 +571,7 @@ class Homing:
         if abs(self.cal["x_per_sec_D"]) < 0.005 or abs(self.cal["s_per_sec_W"]) < 0.005:
             self.ctx.log("Calibration: the view barely changed when moving. Pick a home spot with closer scenery.")
             return False
-        ROUTES_DIR.mkdir(exist_ok=True)
-        png, js = home_paths(route_name)
+        png, js = home_paths(route_name, saving=True)
         shot.save(png)
         js.write_text(json.dumps(self.cal, indent=1), encoding="utf-8")
         return True

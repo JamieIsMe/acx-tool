@@ -20,7 +20,7 @@ import time
 
 from pynput import keyboard
 
-from core import HUD, ROUTES_DIR, Homing, home_paths
+from core import HUD, Homing, home_paths, save_dir
 from . import Mode, register
 
 TRACKED = {"w", "a", "s", "d", "space"}
@@ -120,7 +120,7 @@ class RecordRouteMode(Mode):
         homing.go_home()
         if ctx.stopped:
             return
-        ctx.log(f"Home saved ({home_paths(map_name)[0].name}). Go! Walk the route; F6 at each room; F8 to save.")
+        ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Walk the route; F6 at each room; F8 to save.")
         if not hud_ok:
             ctx.log("WARNING: HUD not found, so stage loads can't be detected for homing.")
 
@@ -166,7 +166,7 @@ class RecordRouteMode(Mode):
         if not events:
             ctx.log("Nothing recorded; not saving.")
             return
-        out = ROUTES_DIR / f"{map_name}.json"
+        out = save_dir("routes") / f"{map_name}.json"
         with open(out, "w", encoding="utf-8") as f:
             json.dump({"map": map_name, "recorded": time.strftime("%Y-%m-%d %H:%M"), "events": events}, f, indent=1)
         stops = sum(e[1] == "fight" for e in events)

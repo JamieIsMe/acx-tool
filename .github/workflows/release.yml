@@ -40,6 +40,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path package/ACX-Tool | Out-Null
           Copy-Item dist/ACX-Tool.exe, config.json, README.md -Destination package/ACX-Tool/
           Copy-Item images, routes -Destination package/ACX-Tool/ -Recurse
+          if (Test-Path profiles) { Copy-Item profiles -Destination package/ACX-Tool/ -Recurse }
           Compress-Archive -Path package/ACX-Tool -DestinationPath "$name.zip"
           "ZIP=$name.zip" >> $env:GITHUB_ENV
 

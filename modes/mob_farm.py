@@ -16,10 +16,9 @@ import time
 
 from pynput import keyboard, mouse
 
-from core import ROOT, inp
+from core import data_names, data_path, inp, save_dir
 from . import Mode, register
 
-FARMS_DIR = ROOT / "farms"
 
 # pynput special keys -> names that pydirectinput / pyautogui understand
 SPECIAL = {
@@ -53,7 +52,7 @@ def safe_name(name):
 def click_points(name):
     """Where a recording clicks, in order: [(x, y, label)]. Right clicks are labelled e.g. '2 R'.
     A drag shows where it starts. Empty list if the recording doesn't exist."""
-    path = FARMS_DIR / f"{name}.json"
+    path = data_path("farms", f"{name}.json")
     if not name or not path.exists():
         return []
     with open(path, encoding="utf-8") as f:
@@ -67,7 +66,7 @@ def click_points(name):
 
 
 def farm_names():
-    return sorted(p.stem for p in FARMS_DIR.glob("*.json")) if FARMS_DIR.exists() else []
+    return data_names("farms")
 
 
 @register
@@ -137,8 +136,7 @@ class MobFarmMode(Mode):
         length = round(time.time() - st["t0"], 3)
         for n in sorted(held):  # anything still held when F8 was pressed gets released
             events.append([length, "key_up", n])
-        FARMS_DIR.mkdir(exist_ok=True)
-        out = FARMS_DIR / f"{name}.json"
+        out = save_dir("farms") / f"{name}.json"
         with open(out, "w", encoding="utf-8") as f:
             json.dump({"name": name, "recorded": time.strftime("%Y-%m-%d %H:%M"),
                        "length": length, "events": events}, f, indent=1)
@@ -174,7 +172,7 @@ class MobFarmMode(Mode):
 
     def play(self, ctx):
         name = ctx.option
-        path = FARMS_DIR / f"{name}.json"
+        path = data_path("farms", f"{name}.json")
         if not path.exists():
             ctx.log(f"No recording called '{name}'.")
             return

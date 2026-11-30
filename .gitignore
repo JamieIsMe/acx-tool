@@ -8,3 +8,4 @@ dist/
 package/
 *.spec
 images/unranked_cards/
+local.json

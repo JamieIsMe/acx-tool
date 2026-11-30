@@ -7,7 +7,7 @@ Raid:    random spawn -> walk to the route's home spot by watching the screen (c
            - counter reaches 0          -> room clear, walk back to the route spot, continue
            - counter stops changing     -> enemies are probably out of range: walk a small
                                            expanding square to find them, then walk back
-         After each stage a "Choose a card" menu appears: pick a card (by priority), wait for the
+         After each stage a "Choose a card" menu appears: pick a random card, wait for the
          next stage to load, and continue the route (F7 markers in the recording).
          After the route ends (boss room), keep fighting the same way until the boss is beaten.
 End:     walk to the small chest, press E, click through "Items Obtained", click Retry, confirm
@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from core import HUD, OPPOSITE, ROOT, ROUTES_DIR, Homing
+from core import HUD, OPPOSITE, ROOT, Homing, data_path
 from . import Mode, register
 
 
@@ -48,7 +48,7 @@ def _split(events):
 def load_route(file, reuse_first_stage=False, stages=3):
     """Load a recorded route. With reuse_first_stage, every stage replays Stage 1's path
     (all stages share the same rooms) and only the boss part is taken from after the last stage marker."""
-    with open(ROUTES_DIR / file, encoding="utf-8") as f:
+    with open(data_path("routes", file), encoding="utf-8") as f:
         segments = _split(json.load(f)["events"])
     if not reuse_first_stage:
         return segments
@@ -101,7 +101,7 @@ class RaidMode(Mode):
         self.in_boss_stage = self.boss_seen = self.boss_dead = False
         current = ctx.option if ctx.option in maps else None
         if current is None:
-            recorded = [n for n, m in maps.items() if (ROUTES_DIR / m["route"]).exists()]
+            recorded = [n for n, m in maps.items() if data_path("routes", m["route"]).exists()]
             current = recorded[0] if len(recorded) == 1 else None
         ctx.log(f"Raid mode on. Maps: {', '.join(maps)}")
 
@@ -142,7 +142,7 @@ class RaidMode(Mode):
         if img.get("open_raids") and ctx.click_image(img["open_raids"]):
             ctx.sleep(1.0)
         for name, m in maps.items():  # dict order = priority
-            if not (ROUTES_DIR / m["route"]).exists():
+            if not data_path("routes", m["route"]).exists():
                 continue
             if ctx.click_image(m["select_image"]):
                 ctx.log(f"Selected map: {name}")
@@ -250,7 +250,7 @@ class RaidMode(Mode):
             grey = ctx.grab(box)
             score = 0.0
             for name in (a["off_image"], a["on_image"]):
-                t = cv2.imread(str(ROOT / "images" / name), cv2.IMREAD_GRAYSCALE)
+                t = cv2.imread(str(data_path("images", name)), cv2.IMREAD_GRAYSCALE)
                 t = cv2.resize(t, (grey.shape[1], grey.shape[0]))
                 score = max(score, float(cv2.matchTemplate(grey, t, cv2.TM_CCOEFF_NORMED).max()))
             if score < 0.7:
@@ -363,21 +363,10 @@ class RaidMode(Mode):
         tx, ty, tw, th = title
         slot_centres = [(int(tx + tw / 2 + dx * tw), int(ty + th / 2 + c["slot_dy"] * tw)) for dx in c["slot_dx"]]
 
-        target, label = None, None
-        for name in c.get("priority", []):
-            pt = ctx.find(f"cards/{name}.png")
-            if pt:
-                # Click the middle of that card, not the title text (more reliable).
-                target = min(slot_centres, key=lambda sc: abs(sc[0] - pt[0]))
-                label = name
-                break
-        if not target:
-            n = len(slot_centres)
-            fb = c.get("fallback", "left")
-            if fb == "middle" and n % 2 == 0:
-                fb = "left"  # no middle card when there's an even number
-            i = {"left": 0, "middle": n // 2, "right": n - 1}.get(fb, random.randint(0, n - 1))
-            target, label = slot_centres[i], f"{['left', 'right'][i] if n == 2 else f'card {i + 1}'} card (fallback)"
+        # Any card will do: pick one at random (clicking the middle of the card, not its text).
+        n = len(slot_centres)
+        i = random.randint(0, n - 1)
+        target, label = slot_centres[i], f"{['left', 'right'][i] if n == 2 else f'card {i + 1}'} card (random)"
 
         for attempt in range(1, 4):
             ctx.log(f"Picking card: {label}" + (f" (attempt {attempt})" if attempt > 1 else ""))
