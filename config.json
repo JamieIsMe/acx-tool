@@ -64,19 +64,29 @@
         "Steady Footing",
         "Shackles"
       ],
-      "fallback": "middle",
+      "fallback": "left",
       "confirm_image": "next_stage.png",
       "slot_dx": [
-        -1.51,
-        0,
-        1.51
+        -0.76,
+        0.75
       ],
-      "slot_dy": 1.19
+      "slot_dy": 1.2
     },
     "end": {
       "max_seconds": 120,
       "yellow_hue": 25,
       "green_hue": 50
+    },
+    "home": {
+      "tolerance_x": 0.012,
+      "tolerance_s": 0.012,
+      "max_moves": 30,
+      "settle_sec": 0.45,
+      "min_tap_sec": 0.06,
+      "max_tap_sec": 0.6,
+      "damping": 0.7,
+      "min_points": 15,
+      "calibration_step_sec": 0.35
     },
     "stage_timeout_sec": 30,
     "raid_timeout_sec": 900,

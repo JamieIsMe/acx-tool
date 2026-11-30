@@ -77,19 +77,31 @@ A raid is **Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss*
 
 1. Open the **Record Route** tab and type the map name (e.g. `Marines` or `Curse City`) into **Map name**.
    It's saved as `routes/<name>.json` and then appears in the Raid tab's **Route** dropdown.
-2. Join that raid. Once you've spawned, press **Start** and click back into Roblox.
+2. Join that raid. Raids spawn you at random spots, so routes start from a **home spot** you choose: open
+   ground in the square, with the castle street in view, that every spawn can walk to without going near
+   water. Walk there, press **Start** and click back into Roblox. Keep your hands off the keyboard: the tool
+   saves a picture of the view (`routes/<name>_home.png`), takes a few short steps to learn how the view moves
+   (`routes/<name>_home.json`), and walks back home. Start walking when the log says **Go!**
 3. Play normally with **W A S D** only. **Don't rotate the camera**, because the replay depends on the camera
    facing the same way it did when you recorded.
 4. When you reach a room and stop to fight, **stop moving and press F6**. The waiting time is cut out of the
    recording; during playback, Raid mode fights there until the enemies counter hits 0.
 5. After a stage's last room, pick a card and click **Next Stage** yourself (clicks aren't recorded). The
-   recorder sees the Next Stage button and marks the stage change automatically at your next move. The log
-   says "Stage change #N marked". F7 does the same by hand if it's ever missed.
+   recorder sees the Next Stage button and marks the stage change once the new stage loads. The log says
+   "Stage change #N marked". F7 does the same by hand if it's ever missed. Leave the keys alone after
+   Next Stage: for Stages 2 and 3 the tool walks you home again, then says **Go!** The boss stage
+   always spawns you in the same place, so there's no homing there.
 6. Repeat for each stage. In the boss room press **F6**, then **F8** to save to `routes/<map>.json`.
 
 All stages share the same 4 rooms, so by default (`raid.reuse_first_stage`) Raid mode replays your
 **Stage 1** path for all three stages and only uses the boss part from the end of the recording. You still
 play the whole raid while recording, but only Stage 1 and the walk to the boss need to be clean.
+
+During playback, Raid mode walks home at the start of Stages 1–3 by comparing the screen with the home
+picture: scenery shifted sideways means you're left or right of home, smaller or bigger means behind or in
+front. It takes small steps and checks after each one (it jumps if it gets caught on something), so it never
+walks blind. The log shows "Home (5 moves, 4.6s)". Settings are under `raid.home` in `config.json`. A route
+recorded without a home spot plays from wherever you spawned.
 
 When you save, the log should show **3 stage changes**. If it shows a different number, it warns you to
 re-record.
@@ -97,8 +109,9 @@ re-record.
 ### Cards
 `config.json` → `raid.cards.priority` is your card preference list, best first. Each name needs a cropped image of
 the card's title text at `images/cards/<name>.png`. Steady Footing, Elemental Fury and Shackles are included;
-crop more as you see them. If none of your listed cards is offered, it picks by `fallback` (`left`,
-`middle`, `right` or `random`). `card_title.png` and `next_stage.png` are already included.
+crop more as you see them. Raids offer 2 cards; their positions are `slot_dx` (one entry per card, left to right,
+measured in widths of the "Choose a card" title). If none of your listed cards is offered, it picks by
+`fallback` (`left`, `right` or `random`). `card_title.png` and `next_stage.png` are already included.
 
 ### 3. The "0 enemies" image
 `images/hud_enemies_zero.png` is already included, cropped from your boss-stage screenshot. If rooms aren't

@@ -300,3 +300,192 @@ class HUD:
             z = cv2.resize(z, (min(z.shape[1], img.shape[1]), min(z.shape[0], img.shape[0])))
         score = cv2.matchTemplate(img, z, cv2.TM_CCOEFF_NORMED).max()
         return score >= self.cfg["zero_confidence"]
+
+
+# ---- homing (raids spawn you at random spots) ---------------------------------------------------------
+# Routes start from a "home" spot. Recording saves a picture taken there (routes/<route>_home.png) and how
+# much the view moves per second of D and W (routes/<route>_home.json). To get home, the screen is compared
+# with that picture: matching scenery points show whether the view is shifted sideways (you're left/right
+# of home) or smaller/bigger (behind/in front). Small moves, re-checking after each, so it never walks blind.
+
+HOME_DEFAULTS = {
+    "tolerance_x": 0.012,          # close enough sideways (fraction of screen width)
+    "tolerance_s": 0.012,          # close enough in depth (log of the size ratio)
+    "max_moves": 30,
+    "settle_sec": 0.45,            # wait after a move before looking
+    "min_tap_sec": 0.06,           # shorter taps sometimes don't register
+    "max_tap_sec": 0.6,
+    "damping": 0.7,                # move this fraction of the estimated distance each time
+    "min_points": 15,              # fewer matching points than this = can't see home
+    "calibration_step_sec": 0.35,
+}
+_WORK_W = 960
+
+
+def home_paths(route_name):
+    return ROUTES_DIR / f"{route_name}_home.png", ROUTES_DIR / f"{route_name}_home.json"
+
+
+def _scenery_mask(shape):
+    """Only the scenery: not the characters in the middle, the bottom of the screen (hotbar, gold, this
+    tool's window), the game's buttons and counters, or the window title bar."""
+    h, w = shape
+    m = np.full((h, w), 255, np.uint8)
+    m[int(h * 0.62):, :] = 0
+    m[int(h * 0.30):, int(w * 0.25):int(w * 0.78)] = 0
+    m[:int(h * 0.20), int(w * 0.36):int(w * 0.64)] = 0
+    m[:int(h * 0.15), int(w * 0.84):] = 0
+    m[int(h * 0.30):, :int(w * 0.14)] = 0
+    m[:int(h * 0.05), :] = 0
+    return m
+
+
+def _work_image(img):
+    """PIL image or RGB array -> greyscale, shrunk to _WORK_W wide."""
+    import cv2
+
+    arr = np.array(img.convert("RGB")) if hasattr(img, "convert") else img
+    g = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    h, w = g.shape
+    return cv2.resize(g, (_WORK_W, int(h * _WORK_W / w)), interpolation=cv2.INTER_AREA)
+
+
+class Homing:
+    def __init__(self, ctx, settings=None):
+        import cv2
+
+        self.ctx = ctx
+        self.cfg = {**HOME_DEFAULTS, **(settings or {})}
+        self.orb = cv2.ORB_create(nfeatures=2500, scaleFactor=1.2, nlevels=8, fastThreshold=12)
+        self.matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+        self.ref = None
+        self.cal = None
+
+    # ---- home picture + calibration ----------------------------------------------------------------
+    def _features(self, img):
+        return self.orb.detectAndCompute(img, _scenery_mask(img.shape))
+
+    def load(self, route_name):
+        """Load a route's home. False if the route was recorded without one."""
+        png, js = home_paths(route_name)
+        if not (png.is_file() and js.is_file()):
+            return False
+        from PIL import Image
+
+        with Image.open(png) as im:
+            self.ref = self._features(_work_image(im))
+        self.cal = json.loads(js.read_text(encoding="utf-8"))
+        return True
+
+    def capture(self, route_name):
+        """Stand on home: save its picture, then learn how much the view moves per second of D and W
+        (short steps right, left, forward, back). Returns True if it could see enough scenery."""
+        shot = pyautogui.screenshot()
+        self.ref = self._features(_work_image(shot))
+        step = self.cfg["calibration_step_sec"]
+        base = self.look()
+        self._hold({"d": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
+        right = self.look()
+        self._hold({"a": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
+        self._hold({"w": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
+        fwd = self.look()
+        self._hold({"s": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
+        need = self.cfg["min_points"]
+        if min(base.get("n", 0), right.get("n", 0), fwd.get("n", 0)) < need:
+            self.ctx.log("Couldn't see enough scenery to calibrate. Pick a home spot with more of the street in view.")
+            return False
+        self.cal = {"x_per_sec_D": (right["x"] - base["x"]) / step, "s_per_sec_W": (fwd["s"] - base["s"]) / step}
+        if abs(self.cal["x_per_sec_D"]) < 0.005 or abs(self.cal["s_per_sec_W"]) < 0.005:
+            self.ctx.log("Calibration: the view barely changed when moving. Pick a home spot with closer scenery.")
+            return False
+        ROUTES_DIR.mkdir(exist_ok=True)
+        png, js = home_paths(route_name)
+        shot.save(png)
+        js.write_text(json.dumps(self.cal, indent=1), encoding="utf-8")
+        return True
+
+    # ---- seeing --------------------------------------------------------------------------------------
+    def measure(self, img):
+        import cv2
+
+        kr, dr = self.ref
+        kc, dc = self._features(img)
+        if dr is None or dc is None or len(kc) < 10:
+            return {"n": 0}
+        good = [p[0] for p in self.matcher.knnMatch(dr, dc, k=2)
+                if len(p) == 2 and p[0].distance < 0.75 * p[1].distance]
+        if len(good) < 12:
+            return {"n": len(good)}
+        src = np.float32([kr[m.queryIdx].pt for m in good])
+        dst = np.float32([kc[m.trainIdx].pt for m in good])
+        M, inl = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=4.0,
+                                             maxIters=3000, confidence=0.995)
+        if M is None:
+            return {"n": 0}
+        h, w = img.shape
+        c = np.array([w * 0.5, h * 0.55, 1.0])  # roughly where your character stands
+        moved = M @ c
+        return {"x": float((moved[0] - c[0]) / w), "s": float(np.log(np.hypot(M[0, 0], M[1, 0]))),
+                "n": int(inl.sum())}
+
+    def look(self, tries=3):
+        m = {"n": 0}
+        for _ in range(tries):
+            m = self.measure(_work_image(pyautogui.screenshot()))
+            if m.get("n", 0) >= self.cfg["min_points"]:
+                break
+            self.ctx.sleep(0.25, exact=True)
+        return m
+
+    # ---- moving --------------------------------------------------------------------------------------
+    def _hold(self, key_times):
+        """Hold several keys at once, each for its own time: {"d": 0.2, "w": 0.4}."""
+        key_times = {k: t for k, t in key_times.items() if t > 0}
+        start = time.time()
+        try:
+            for k in key_times:
+                inp.keyDown(k)
+                time.sleep(0.03)
+            for k, t in sorted(key_times.items(), key=lambda kv: kv[1]):
+                left = start + t - time.time()
+                if left > 0 and not self.ctx.sleep(left, exact=True):
+                    break
+                inp.keyUp(k)
+        finally:
+            for k in key_times:
+                inp.keyUp(k)
+
+    def go_home(self):
+        """Walk home. Returns True when there."""
+        c = self.cfg
+        stuck, prev, start = 0, None, time.time()
+        for move in range(1, c["max_moves"] + 1):
+            if self.ctx.stopped:
+                return False
+            m = self.look()
+            if m.get("n", 0) < c["min_points"]:
+                self.ctx.log(f"Homing: can't see home ({m.get('n', 0)} matching points); hopping forward to look again")
+                self._hold({"w": 0.3, "space": 0.3})
+                self.ctx.sleep(c["settle_sec"], exact=True)
+                continue
+            if abs(m["x"]) < c["tolerance_x"] and abs(m["s"]) < c["tolerance_s"]:
+                self.ctx.log(f"Home ({move - 1} moves, {time.time() - start:.1f}s)")
+                return True
+            need_d = -m["x"] / self.cal["x_per_sec_D"] * c["damping"]
+            need_w = -m["s"] / self.cal["s_per_sec_W"] * c["damping"]
+            clamp = lambda v: min(max(abs(v), c["min_tap_sec"]), c["max_tap_sec"])  # noqa: E731
+            plan = {}
+            if abs(m["x"]) >= c["tolerance_x"]:
+                plan["d" if need_d > 0 else "a"] = clamp(need_d)
+            if abs(m["s"]) >= c["tolerance_s"]:
+                plan["w" if need_w > 0 else "s"] = clamp(need_w)
+            err = abs(m["x"]) / c["tolerance_x"] + abs(m["s"]) / c["tolerance_s"]
+            stuck = stuck + 1 if prev is not None and err > prev * 0.9 else 0
+            prev = err
+            if stuck >= 2:  # not getting closer: caught on something, jump while moving
+                plan = {k: max(v, 0.3) for k, v in plan.items()}
+                plan["space"] = max(plan.values())
+            self._hold(plan)
+            self.ctx.sleep(c["settle_sec"], exact=True)
+        self.ctx.log("WARNING: couldn't get home; following the route from here")
+        return False
