@@ -83,7 +83,8 @@ Files are checked alphabetically within each folder, and the first template that
 use numeric prefixes such as `01_primary.png` and `02_alternate.png` to set priority. Select your profile
 and use the **Images** tab to capture `leaving_combat.png` and `attack_icons/attack.png`; add alternate
 attack icon PNGs to your profile's `images/attack_icons/` folder. Older `images/attack.png` templates remain
-supported after the folders.
+supported after the folders. The icon search area is 400x400 pixels around each mob position, clamped at
+the screen edges.
 To manually test the target icon near your cursor, run `python tests/check_icon.py` from the project root.
 
 **Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where

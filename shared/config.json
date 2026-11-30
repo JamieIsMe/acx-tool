@@ -26,7 +26,7 @@
     "post_click_wait_sec": 4,
     "enemy_check": true,
     "enemy_image": "attack_icons/attack.png",
-    "enemy_search_radius": 150,
+    "enemy_search_radius": 200,
     "enemy_min_score": 0.7,
     "respawn_wait_sec": 30,
     "hover_settle_sec": 0.3

@@ -29,7 +29,7 @@ DEFAULTS = {
     "post_click_wait_sec": 4,        # pause right after clicking so the previous kill's ~3.5s banner clears
     "enemy_check": True,             # hover each mob spot and look for enemy_image before clicking
     "enemy_image": "attack_icons/attack.png",
-    "enemy_search_radius": 150,
+    "enemy_search_radius": 200,
     "enemy_min_score": MIN_ATTACK_ICON_SCORE,
     "respawn_wait_sec": 30,
     "hover_settle_sec": 0.25,

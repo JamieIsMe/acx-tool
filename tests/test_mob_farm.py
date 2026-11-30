@@ -187,6 +187,12 @@ class TestIconMatcher(unittest.TestCase):
 
 
 class TestProfilePaths(unittest.TestCase):
+    def test_attack_search_region_is_400_by_400_around_cursor(self):
+        radius = mob_farm.DEFAULTS["enemy_search_radius"]
+        with mock.patch.object(mob_farm.pyautogui, "size", return_value=(1920, 1080)):
+            self.assertEqual(mob_farm.search_region(960, 540, radius), (760, 340, 400, 400))
+            self.assertEqual(mob_farm.search_region(10, 10, radius), (0, 0, 210, 210))
+
     def test_routes_resolve_from_route_folders_with_profile_precedence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
