@@ -9,3 +9,4 @@ package/
 *.spec
 images/unranked_cards/
 /AGENTS.md
+local.json

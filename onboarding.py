@@ -1,0 +1,337 @@
+"""Images tab: walks you through capturing your own copy of each template image the tool looks for.
+
+Templates only match at the size they were captured at, so someone with a different screen or game window
+size captures their own. Each capture is saved into the active profile (profiles/<name>/images/), and the
+shared image in images/ keeps being used for anything you haven't captured.
+
+Capture: get the game showing the thing, press Capture, switch to the game. After a countdown the screen
+is frozen full-screen; drag a box around the thing and press Enter.
+Test: same countdown, then reports whether the image (yours, or the shared one) is found on screen.
+"""
+
+import tkinter as tk
+from tkinter import ttk
+
+import pyautogui
+from PIL import Image, ImageTk
+
+from core import ROOT, Context, active_profile, load_config, profile_dir
+
+DELAY = 5  # seconds to switch to the game after pressing Capture / Test
+
+# (config path of the image's file name, title, where to find it in the game).
+STEPS = [
+    (("hud", "enemies_icon"), "Enemies skull",
+     "In a raid: the skull icon next to the enemies-left number. Crop just the skull."),
+    (("hud", "room_icon"), "Room pin",
+     "In a raid: the map-pin icon next to the room number (e.g. 1/4). Crop just the pin."),
+    (("hud", "enemies_zero"), "Enemies \"0\"",
+     "In a cleared room: the 0 next to the skull. Crop just the number."),
+    (("raid", "auto_attack", "off_image"), "Auto attack (off)",
+     "In a raid with auto attack off: the round auto-attack button."),
+    (("raid", "auto_attack", "on_image"), "Auto attack (on)",
+     "The same button with auto attack on."),
+    (("raid", "cards", "title_image"), "Card pick title",
+     "When the cards appear after a stage: the title above them."),
+    (("raid", "cards", "confirm_image"), "Next Stage button",
+     "After picking a card: the Next Stage button."),
+    (("raid", "images", "results_button"), "Results button",
+     "When the raid ends: the Results button."),
+    (("raid", "images", "items_obtained"), "Items Obtained",
+     "After Results: the Items Obtained title."),
+    (("raid", "images", "click_continue"), "Click to continue",
+     "Under Items Obtained: the click-to-continue text."),
+    (("raid", "images", "retry_title"), "Retry screen title",
+     "On the end screen with the Retry button: the title, like the example."),
+    (("raid", "images", "retry"), "Yellow Retry",
+     "On the end screen: the yellow Retry button."),
+    (("raid", "images", "retry_confirm"), "Green Retry",
+     "After pressing the yellow Retry: the green Retry button."),
+]
+
+
+def _get(cfg, path):
+    for k in path:
+        if not isinstance(cfg, dict):
+            return None
+        cfg = cfg.get(k)
+    return cfg
+
+
+def guide_steps(cfg):
+    """[{file, title, hint}] for the images this config uses."""
+    out = []
+    for path, title, hint in STEPS:
+        name = _get(cfg, path)
+        if isinstance(name, str) and name:
+            out.append({"file": name, "title": title, "hint": hint})
+    return out
+
+
+def own_path(file):
+    p = profile_dir()
+    return p / "images" / file if p is not None else None
+
+
+def has_own(file):
+    p = own_path(file)
+    return p is not None and p.is_file()
+
+
+def thumbnail(path, max_w=230, max_h=80):
+    """A PhotoImage that fits the box (small icons are scaled up so they're visible), or None."""
+    try:
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            scale = min(max_w / im.width, max_h / im.height, 3.0)
+            size = (max(1, int(im.width * scale)), max(1, int(im.height * scale)))
+            return ImageTk.PhotoImage(im.resize(size, Image.NEAREST if scale > 1 else Image.LANCZOS))
+    except Exception:
+        return None
+
+
+class Cropper(tk.Toplevel):
+    """The frozen screenshot, full screen. Drag a box, Enter saves, Esc cancels."""
+
+    def __init__(self, root, shot, title, done):
+        super().__init__(root)
+        self.shot, self.done = shot, done
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        self.k = shot.width / sw  # screenshot pixels per window pixel (1 unless display scaling is off)
+        shown = shot if shot.size == (sw, sh) else shot.resize((sw, sh), Image.LANCZOS)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.geometry(f"{sw}x{sh}+0+0")
+        self.photo = ImageTk.PhotoImage(shown)
+        c = self.canvas = tk.Canvas(self, width=sw, height=sh, highlightthickness=0, cursor="crosshair")
+        c.pack()
+        c.create_image(0, 0, anchor="nw", image=self.photo)
+        self.box = None
+        self.start = None
+        text = f"Drag a box around:  {title}     Enter = save   ·   Esc = cancel   ·   drag again to redo"
+        self.banner_bg = c.create_rectangle(0, 0, 0, 0, fill="#101219", outline="#7c5cff", width=2)
+        self.banner = c.create_text(sw // 2, 0, text=text, fill="#e9eaf2", font=("Segoe UI", 13, "bold"))
+        self.banner_top = True
+        self._place_banner()
+        c.bind("<ButtonPress-1>", self._press)
+        c.bind("<B1-Motion>", self._drag)
+        c.bind("<Motion>", self._dodge)
+        self.bind("<Return>", lambda e: self._finish(True))
+        self.bind("<KP_Enter>", lambda e: self._finish(True))
+        self.bind("<Escape>", lambda e: self._finish(False))
+        self.focus_force()
+        self.grab_set()
+
+    def _place_banner(self):
+        sh = self.winfo_screenheight()
+        y = 34 if self.banner_top else sh - 34
+        self.canvas.coords(self.banner, self.winfo_screenwidth() // 2, y)
+        x0, y0, x1, y1 = self.canvas.bbox(self.banner)
+        self.canvas.coords(self.banner_bg, x0 - 16, y0 - 8, x1 + 16, y1 + 8)
+
+    def _dodge(self, e):
+        """The banner moves to the other edge when the mouse comes near it, so it never hides anything."""
+        x0, y0, x1, y1 = self.canvas.coords(self.banner_bg)
+        if x0 - 40 <= e.x <= x1 + 40 and y0 - 40 <= e.y <= y1 + 40:
+            self.banner_top = not self.banner_top
+            self._place_banner()
+
+    def _press(self, e):
+        self.start = (e.x, e.y)
+        if self.box:
+            self.canvas.delete(self.box)
+        self.box = self.canvas.create_rectangle(e.x, e.y, e.x, e.y, outline="#ff5c6c", width=2)
+
+    def _drag(self, e):
+        self._dodge(e)
+        if self.start:
+            self.canvas.coords(self.box, *self.start, e.x, e.y)
+
+    def _finish(self, save):
+        crop = None
+        if save:
+            if not self.box:
+                return
+            x0, y0, x1, y1 = self.canvas.coords(self.box)
+            x0, x1 = sorted((x0, x1))
+            y0, y1 = sorted((y0, y1))
+            if x1 - x0 < 4 or y1 - y0 < 4:
+                return  # too small: probably a stray click; keep cropping
+            # The box line is drawn on the edge: keep only what's inside it.
+            crop = self.shot.crop(tuple(int(round(v * self.k)) for v in (x0 + 1, y0 + 1, x1 - 1, y1 - 1)))
+        self.grab_release()
+        self.destroy()
+        self.done(crop)
+
+
+class ImageGuide:
+    """Builds the Images tab inside `parent`. `ui` gives the app's colours, font and button class."""
+
+    def __init__(self, app, parent, C, f, Button):
+        self.app, self.C, self.f, self.Button = app, C, f, Button
+        self.root = app.root
+        self.cfg = load_config()
+        self.steps = guide_steps(self.cfg)
+        self.i = min(getattr(app, "image_step", 0), max(0, len(self.steps) - 1))
+        self.photos = []
+        self.frame = tk.Frame(parent, bg=C["panel"])
+        self.frame.pack(fill="x", padx=16, pady=14)
+        self.render()
+
+    # ---- drawing ---------------------------------------------------------------------------
+    def render(self, msg="", colour=None):
+        C, f = self.C, self.f
+        for w in self.frame.winfo_children():
+            w.destroy()
+        self.photos = []
+        top = tk.Frame(self.frame, bg=C["panel"])
+        top.pack(fill="x")
+        tk.Label(top, text="Your images", bg=C["panel"], fg=C["text"], font=f(13, "bold")).pack(side="left")
+        if not self.steps:
+            tk.Label(self.frame, text="No template images are set in config.json.", bg=C["panel"],
+                     fg=C["muted"], font=f(10)).pack(anchor="w", pady=(6, 0))
+            return
+        own = sum(has_own(s["file"]) for s in self.steps)
+        prof = active_profile()
+        self.jump = ttk.Combobox(top, state="readonly", style="Dark.TCombobox", font=f(10), width=24,
+                                 values=[("✓ " if has_own(s["file"]) else "    ") + f"{n + 1}. {s['title']}"
+                                         for n, s in enumerate(self.steps)])
+        self.jump.current(self.i)
+        self.jump.pack(side="right")
+        self.jump.bind("<<ComboboxSelected>>", lambda e: self.go(self.jump.current()))
+        if prof:
+            note = (f"Profile '{prof}': {own} of {len(self.steps)} captured. Anything not captured uses the "
+                    f"shared image. Test first: you only need to capture the ones that aren't found.")
+        else:
+            note = ("Pick a profile (or press + New) to capture images: they're saved into it, so the shared "
+                    "images never get overwritten. You can still Test the shared ones.")
+        tk.Label(self.frame, text=note, bg=C["panel"], fg=C["muted"], font=f(9), wraplength=520,
+                 justify="left").pack(anchor="w", pady=(4, 8))
+
+        s = self.steps[self.i]
+        tk.Label(self.frame, text=f"{self.i + 1}. {s['title']}", bg=C["panel"], fg=C["accent_hi"],
+                 font=f(11, "bold")).pack(anchor="w")
+        tk.Label(self.frame, text=s["hint"], bg=C["panel"], fg=C["text"], font=f(10), wraplength=520,
+                 justify="left").pack(anchor="w", pady=(2, 8))
+
+        pics = tk.Frame(self.frame, bg=C["panel"])
+        pics.pack(fill="x")
+        mine = own_path(s["file"])
+        self._picture(pics, "Shared example", ROOT / "images" / s["file"], "none")
+        self._picture(pics, "Yours", mine if has_own(s["file"]) else None,
+                      "not captured: the shared one is used" if prof else "no profile picked")
+
+        self.msg_lbl = tk.Label(self.frame, text=msg, bg=C["panel"], fg=colour or C["muted"],
+                                font=f(9, "bold"), wraplength=520, justify="left", anchor="w")
+        self.msg_lbl.pack(fill="x", pady=(8, 6))
+
+        row = tk.Frame(self.frame, bg=C["panel"])
+        row.pack(fill="x")
+        cap = self.Button(row, "⦿ Capture", self.capture, C["accent"], C["accent_hi"], size=10, padx=14, pady=5)
+        cap.pack(side="left")
+        cap.set_enabled(bool(prof))
+        self.Button(row, "Test", self.test, C["field"], C["border"], fg=C["text"], size=10, padx=14,
+                    pady=5).pack(side="left", padx=(6, 0))
+        nxt = self.Button(row, "Next ▶", lambda: self.go(self.i + 1), C["field"], C["border"], fg=C["text"],
+                          size=10, padx=12, pady=5)
+        nxt.pack(side="right")
+        nxt.set_enabled(self.i < len(self.steps) - 1)
+        back = self.Button(row, "◀ Back", lambda: self.go(self.i - 1), C["field"], C["border"], fg=C["text"],
+                           size=10, padx=12, pady=5)
+        back.pack(side="right", padx=(0, 6))
+        back.set_enabled(self.i > 0)
+
+    def _picture(self, parent, label, path, empty):
+        C, f = self.C, self.f
+        box = tk.Frame(parent, bg=C["field"], highlightthickness=1, highlightbackground=C["border"])
+        box.pack(side="left", padx=(0, 10))
+        tk.Label(box, text=label, bg=C["field"], fg=C["muted"], font=f(9, "bold")).pack(anchor="w", padx=8,
+                                                                                     pady=(6, 2))
+        photo = thumbnail(path) if path is not None else None
+        if photo is not None:
+            self.photos.append(photo)
+            tk.Label(box, image=photo, bg=C["field"], width=236, height=84).pack(padx=8, pady=(0, 8))
+        else:
+            tk.Label(box, text=empty, bg=C["field"], fg=C["faint"], font=f(9), width=34, height=5,
+                     wraplength=220).pack(padx=8, pady=(0, 8))
+
+    def go(self, i):
+        if self.app.busy_capturing:
+            return
+        self.i = max(0, min(i, len(self.steps) - 1))
+        self.app.image_step = self.i
+        self.render()
+
+    def say(self, text, colour=None):
+        try:
+            if self.msg_lbl.winfo_exists():
+                self.msg_lbl.config(text=text, fg=colour or self.C["muted"])
+        except Exception:
+            pass
+
+    # ---- capture / test ----------------------------------------------------------------------------
+    def _countdown(self, n, then):
+        if n <= 0:
+            self.say("")
+            self.root.withdraw()  # keep this window out of the screenshot
+            self.root.after(350, then)
+            return
+        self.say(f"Switch to the game now: {n}…", self.C["orange"])
+        self.root.after(1000, lambda: self._countdown(n - 1, then))
+
+    def capture(self):
+        if self.app.busy_capturing or not active_profile():
+            return
+        self.app.busy_capturing = True
+        step = self.steps[self.i]
+
+        def grab():
+            shot = pyautogui.screenshot()
+            Cropper(self.root, shot, step["title"], lambda img: self._captured(step, img))
+
+        self._countdown(DELAY, grab)
+
+    def _captured(self, step, img):
+        self.root.deiconify()
+        self.app.busy_capturing = False
+        if img is None:
+            self.render("Capture cancelled.")
+            return
+        out = own_path(step["file"])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        img.save(out)
+        self.app.log(f"Saved your {step['title']} image ({img.width}x{img.height}) to "
+                     f"{out.relative_to(ROOT).as_posix()}", tag="good")
+        self.render(f"✓ Saved ({img.width}x{img.height}). Press Test with the game showing it to check it's found.",
+                    self.C["green"])
+
+    def test(self):
+        if self.app.busy_capturing:
+            return
+        self.app.busy_capturing = True
+        step = self.steps[self.i]
+
+        def look():
+            try:
+                cfg = load_config()
+                ctx = Context(cfg)
+                score, box = ctx.locate_multiscale([step["file"]], scales=(1.0,), min_conf=0.0)
+                need = cfg.get("match_confidence", 0.8)
+            except Exception as e:
+                score, box, need = 0.0, None, 0.8
+                self.app.log(f"Test failed: {type(e).__name__}: {e}", tag="bad")
+            self.root.deiconify()
+            self.app.busy_capturing = False
+            which = "your" if has_own(step["file"]) else "the shared"
+            if box is None:
+                self.render(f"Couldn't test: {which} image is missing or unreadable.", self.C["red"])
+            elif score >= need:
+                self.render(f"✓ Found {which} {step['title']} image (match {score:.2f}, needs {need}).",
+                            self.C["green"])
+            else:
+                hint = " Capture your own." if which == "the shared" else " Capture it again."
+                self.render(f"Not found: {which} image's best match is {score:.2f}, needs {need}. Make sure "
+                            f"the game was showing it.{hint}", self.C["orange"])
+            self.app.log(f"Image test, {step['title']}: match {score:.2f} ({which} image)")
+
+        self._countdown(DELAY, look)

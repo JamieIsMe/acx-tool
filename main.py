@@ -4,21 +4,34 @@ Run:  python main.py
 Stop: Stop button or the hotkey (F8 by default).
 """
 
+import json
 import queue
 import re
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import simpledialog, ttk
 
 from pynput import keyboard
 
-from core import ROUTES_DIR, Context, load_config
+from core import (ROOT, Context, active_profile, create_profile, data_names, list_profiles, load_config,
+                  overridden_paths, save_config, save_dir, set_profile)
 from modes import MODES
-from modes.mob_farm import ENEMY, TIMED, FARMS_DIR, click_points, farm_names
+from modes.mob_farm import ENEMY, TIMED, click_points, farm_names
+from onboarding import ImageGuide
 from overlay import ClickOverlay
 
 START_DELAY = 5  # seconds to click into Roblox after pressing Start
+NO_PROFILE = "Shared"  # profile dropdown entry for "no profile": shared files only
+
+# Settings shown in the Settings tab unless "Show all" is ticked (values a profile changes always show).
+# Image file names are left to the Images tab; the rest is fine-tuning most people never need.
+COMMON_SETTINGS = {
+    ("stop_hotkey",), ("match_confidence",),
+    ("afk", "interval_min_sec"), ("afk", "interval_max_sec"), ("afk", "extra_key"),
+    ("raid", "reuse_first_stage"), ("raid", "auto_attack", "key"),
+    ("raid", "fight", "max_seconds"), ("raid", "fight", "stall_seconds"), ("raid", "fight", "boss_spawn_wait_sec"),
+}
 
 # ---- look ---------------------------------------------------------------------
 C = {
@@ -79,6 +92,13 @@ class App:
         self.countdown_until = None
         self.overlay = ClickOverlay(root)
         self.clicks_btn = None
+        self.settings_open = False  # a page tab (Settings / Images) is showing instead of a mode
+        self.page = None  # "settings" | "images" while settings_open
+        self.settings_canvas = None
+        self.settings_fields = []
+        self.settings_show_all = False
+        self.image_step = 0  # Images tab: the step being shown
+        self.busy_capturing = False  # Images tab: a capture or test countdown is running
 
         root.title("ACX Tool")
         root.configure(bg=C["bg"])
@@ -94,6 +114,7 @@ class App:
         self._controls()
         self._log_area()
         self._footer()
+        root.bind_all("<MouseWheel>", self._on_wheel, add="+")
 
         self.select_mode(self.current)
         hotkey = load_config().get("stop_hotkey", "f8")
@@ -127,6 +148,48 @@ class App:
         tk.Label(titles, text="ACX Tool", bg=C["bg"], fg=C["text"], font=f(17, "bold")).pack(anchor="w")
         tk.Label(titles, text="Anime Champions X helper", bg=C["bg"], fg=C["muted"], font=f(9)).pack(anchor="w")
 
+        # Profile: profiles/<name>/ holds one person's own config values, images, routes and farms.
+        box = tk.Frame(h, bg=C["bg"])
+        box.pack(side="right")
+        tk.Label(box, text="Profile", bg=C["bg"], fg=C["muted"], font=f(10, "bold")).pack(side="left", padx=(0, 8))
+        self.profile_var = tk.StringVar(value=active_profile() or NO_PROFILE)
+        self.profile_box = ttk.Combobox(box, textvariable=self.profile_var, state="readonly", width=14,
+                                        style="Dark.TCombobox", font=f(10), postcommand=self._list_profiles)
+        self.profile_box.pack(side="left")
+        self.profile_box.bind("<<ComboboxSelected>>", lambda e: self._pick_profile())
+        self.new_profile_btn = FlatButton(box, "+ New", self._new_profile, C["field"], C["border"], fg=C["text"],
+                                          size=10, padx=10, pady=5)
+        self.new_profile_btn.pack(side="left", padx=(6, 0))
+        self._list_profiles()
+
+    def _list_profiles(self):
+        """Refreshed every time the dropdown opens, so a newly made profiles/<name>/ folder shows up."""
+        self.profile_box["values"] = [NO_PROFILE] + list_profiles()
+
+    def _new_profile(self):
+        if self.running():
+            return
+        name = simpledialog.askstring("New profile", "Profile name (e.g. your name):", parent=self.root)
+        if name is None:
+            return
+        made = create_profile(name)
+        if not made:
+            self.log("That name can't be used for a profile.", tag="warn")
+            return
+        self._list_profiles()
+        self.profile_var.set(made)
+        self.log(f"Profile: {made} (new: profiles/{made}/). Add a config.json or images/ there for what differs.")
+        self._refresh_view()
+
+    def _pick_profile(self):
+        if self.running():
+            return
+        name = self.profile_var.get()
+        set_profile("" if name == NO_PROFILE else name)
+        self.profile_var.set(active_profile() or NO_PROFILE)
+        self.log(f"Profile: {active_profile() or 'none (shared files only)'}")
+        self._refresh_view()  # reload the lists, the info line or the settings for this profile
+
     def _tabs(self):
         bar = tk.Frame(self.root, bg=C["bg"])
         bar.pack(fill="x", padx=18)
@@ -143,6 +206,19 @@ class App:
             lbl.bind("<Enter>", lambda e, m=mode: self._tab_hover(m, True))
             lbl.bind("<Leave>", lambda e, m=mode: self._tab_hover(m, False))
             self.tab_widgets[mode.name] = (lbl, line)
+        self.page_tabs = {}
+        for page, text in (("settings", "⚙ Settings"), ("images", "Images")):  # packed right to left
+            wrap = tk.Frame(bar, bg=C["bg"])
+            wrap.pack(side="right")
+            lbl = tk.Label(wrap, text=text, bg=C["bg"], fg=C["muted"], font=f(11, "bold"),
+                           padx=10, pady=8, cursor="hand2")
+            lbl.pack()
+            line = tk.Frame(wrap, bg=C["bg"], height=3)
+            line.pack(fill="x")
+            lbl.bind("<Button-1>", lambda e, p=page: self.open_page(p))
+            lbl.bind("<Enter>", lambda e, p=page: self._page_hover(p, True))
+            lbl.bind("<Leave>", lambda e, p=page: self._page_hover(p, False))
+            self.page_tabs[page] = (lbl, line)
         tk.Frame(self.root, bg=C["border"], height=1).pack(fill="x", padx=18, pady=(0, 14))
 
     def _controls(self):
@@ -191,20 +267,199 @@ class App:
 
     # ---- tabs & option panel ----------------------------------------------------------
     def _tab_hover(self, mode, on):
-        if mode is not self.current and not self.running():
+        if (mode is not self.current or self.settings_open) and not self.running():
             self.tab_widgets[mode.name][0].config(fg=C["text"] if on else C["muted"])
 
     def select_mode(self, mode):
-        if self.running():
+        if self.running() or self.busy_capturing:
             return
         self._remember_option()
         self._hide_clicks()
         self.current = mode
+        self.settings_open, self.page = False, None
+        self.settings_canvas = None
+        for lbl, line in self.page_tabs.values():
+            lbl.config(fg=C["muted"])
+            line.config(bg=C["bg"])
+        self.start_btn.set_enabled(True)
         for name, (lbl, line) in self.tab_widgets.items():
             on = name == mode.name
             lbl.config(fg=C["text"] if on else C["muted"])
             line.config(bg=C["accent"] if on else C["bg"])
         self._build_card()
+
+    # ---- page tabs (Settings, Images): not modes, so Start is off while one is showing ---------------
+    def _page_hover(self, page, on):
+        if self.page != page and not self.running():
+            self.page_tabs[page][0].config(fg=C["text"] if on else C["muted"])
+
+    def _refresh_view(self):
+        if self.settings_open:
+            self.open_page(self.page)
+        else:
+            self.select_mode(self.current)
+
+    def open_page(self, page):
+        if self.running() or self.busy_capturing:
+            return
+        self._remember_option()
+        self._hide_clicks()
+        self.settings_open, self.page = True, page
+        self.settings_canvas = None
+        for lbl, line in self.tab_widgets.values():
+            lbl.config(fg=C["muted"])
+            line.config(bg=C["bg"])
+        for p, (lbl, line) in self.page_tabs.items():
+            lbl.config(fg=C["text"] if p == page else C["muted"])
+            line.config(bg=C["accent"] if p == page else C["bg"])
+        self.option_widget, self.clicks_btn, self.action_btns = None, None, {}
+        self.start_btn.set_enabled(False)  # Start runs a mode; pick a mode tab first
+        if page == "images":
+            for w in self.card.winfo_children():
+                w.destroy()
+            ImageGuide(self, self.card, C, f, FlatButton)
+        else:
+            self._build_settings()
+
+    # ---- Settings tab: edit config.json (or the active profile's changes to it) ---------------
+    def _toggle_show_all(self):
+        self.settings_show_all = not self.settings_show_all
+        self._build_settings()
+
+    def _build_settings(self, msg="", colour=None):
+        for w in self.card.winfo_children():
+            w.destroy()
+        inner = tk.Frame(self.card, bg=C["panel"])
+        inner.pack(fill="x", padx=16, pady=14)
+        top = tk.Frame(inner, bg=C["panel"])
+        top.pack(fill="x")
+        tk.Label(top, text="Settings", bg=C["panel"], fg=C["text"], font=f(13, "bold")).pack(side="left")
+        FlatButton(top, "Save", self._save_settings, C["accent"], C["accent_hi"], size=10, padx=14,
+                   pady=5).pack(side="right")
+        FlatButton(top, "Revert", lambda: self._build_settings(), C["field"], C["border"], fg=C["text"], size=10, padx=12,
+                   pady=5).pack(side="right", padx=(0, 6))
+        FlatButton(top, "Show fewer" if self.settings_show_all else "Show all", self._toggle_show_all, C["panel"],
+                   C["field"], fg=C["muted"], size=9, padx=10, pady=5, bold=False).pack(side="right", padx=(0, 6))
+        prof = active_profile()
+        where = (f"Saving to profile '{prof}'. Only values that differ from the shared config.json are stored "
+                 f"there (marked ●); set one back to the shared value to drop it." if prof else
+                 "Saving to the shared config.json (no profile picked).")
+        tk.Label(inner, text=where, bg=C["panel"], fg=C["muted"], font=f(9), wraplength=520,
+                 justify="left").pack(anchor="w", pady=(4, 0))
+        # Save results show here too: the activity log is mostly off-screen while Settings is open.
+        self.settings_msg = tk.Label(inner, text=msg, bg=C["panel"], fg=colour or C["muted"], font=f(9, "bold"),
+                                     wraplength=520, justify="left", anchor="w")
+        self.settings_msg.pack(fill="x", pady=(2, 6))
+
+        area = tk.Frame(inner, bg=C["panel"])
+        area.pack(fill="x")
+        canvas = tk.Canvas(area, bg=C["panel"], highlightthickness=0, height=170)
+        sb = ttk.Scrollbar(area, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
+        body = tk.Frame(canvas, bg=C["panel"])
+        win = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="x", expand=True)
+        self.settings_canvas = canvas
+
+        self.settings_fields = []
+        cfg, over = load_config(), overridden_paths()
+        self._settings_section(body, cfg, (), over)
+
+    def _settings_section(self, parent, d, path, over):
+        """Plain values first, under a heading for this section, then each sub-section."""
+        plain = [(k, v) for k, v in d.items() if not (isinstance(v, dict) and v)
+                 and (self.settings_show_all or path + (k,) in COMMON_SETTINGS or path + (k,) in over)]
+        if plain:
+            title = " › ".join(path) if path else "General"
+            tk.Label(parent, text=title, bg=C["panel"], fg=C["accent_hi"], font=f(10, "bold"),
+                     anchor="w").pack(fill="x", pady=(10 if self.settings_fields else 0, 2))
+            for k, v in plain:
+                self._settings_row(parent, path + (k,), v, path + (k,) in over)
+        for k, v in d.items():
+            if isinstance(v, dict) and v:
+                self._settings_section(parent, v, path + (k,), over)
+
+    def _settings_row(self, parent, path, value, changed):
+        row = tk.Frame(parent, bg=C["panel"])
+        row.pack(fill="x", pady=2, padx=(0, 6))
+        tk.Label(row, text=("● " if changed else "") + path[-1], bg=C["panel"],
+                 fg=C["accent_hi"] if changed else C["text"], font=f(10), width=24, anchor="w").pack(side="left")
+        if isinstance(value, bool):
+            var = tk.BooleanVar(value=value)
+            widget = tk.Checkbutton(row, variable=var, bg=C["panel"], activebackground=C["panel"],
+                                    selectcolor=C["field"], fg=C["text"], highlightthickness=0, bd=0)
+            widget.pack(side="left")
+        else:
+            var = tk.StringVar(value=value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
+            widget = tk.Entry(row, textvariable=var, bg=C["field"], fg=C["text"], insertbackground=C["text"],
+                              relief="flat", font=f(10), highlightthickness=1, highlightbackground=C["border"],
+                              highlightcolor=C["accent"])
+            widget.pack(side="left", fill="x", expand=True, ipady=3)
+        self.settings_fields.append((path, value, var, widget))
+
+    @staticmethod
+    def _parse_setting(original, text):
+        """Turn the typed text back into the same kind of value it was. Raises ValueError if it can't."""
+        if isinstance(original, str):
+            return text
+        if isinstance(original, int):
+            try:
+                return int(text)
+            except ValueError:
+                return float(text)
+        if isinstance(original, float):
+            return float(text)
+        try:  # lists, null and anything else: JSON, e.g. ["Shackles", "Steady Footing"]
+            return json.loads(text)
+        except ValueError:
+            if original is None:  # e.g. afk.extra_key: null -> a key name, or blank for none
+                return text.strip() or None
+            raise
+
+    def _save_settings(self):
+        new, bad = load_config(), []
+        for path, original, var, widget in self.settings_fields:
+            try:
+                value = var.get() if isinstance(original, bool) else self._parse_setting(original, var.get())
+            except ValueError:
+                bad.append(".".join(path))
+                widget.config(highlightbackground=C["red"])
+                continue
+            if isinstance(widget, tk.Entry):
+                widget.config(highlightbackground=C["border"])
+            d = new
+            for k in path[:-1]:
+                d = d[k]
+            d[path[-1]] = value
+        if bad:
+            msg = (f"Not saved: {', '.join(bad)} {'isn' if len(bad) == 1 else 'aren'}'t valid "
+                   f"(lists look like [\"a\", \"b\"]).")
+            self.log(msg, tag="warn")
+            self.settings_msg.config(text=msg, fg=C["orange"])
+            return
+        try:
+            out = save_config(new)
+        except Exception as e:
+            self.log(f"Couldn't save settings: {e}", tag="bad")
+            self.settings_msg.config(text=f"Couldn't save settings: {e}", fg=C["red"])
+            return
+        msg = f"✓ Saved to {out.relative_to(ROOT).as_posix()}. Takes effect on the next Start."
+        self.log(msg, tag="good")
+        self._build_settings(msg, C["green"])  # refresh the ● marks
+
+    def _on_wheel(self, e):
+        c = self.settings_canvas
+        if not self.settings_open or c is None:
+            return
+        try:
+            w = self.root.winfo_containing(e.x_root, e.y_root)
+        except Exception:
+            return
+        if w is not None and (w == c or str(w).startswith(str(c) + ".")):
+            c.yview_scroll(-1 if e.delta > 0 else 1, "units")
 
     def _build_card(self):
         for w in self.card.winfo_children():
@@ -351,18 +606,15 @@ class App:
         if self.overlay.visible:
             self._show_clicks()
 
-    def _option_folder(self):
-        return {"routes": ROUTES_DIR, "farms": FARMS_DIR}.get(self.current.option_kind)
-
     def _load_options(self):
-        folder = self._option_folder()
-        if folder is None or not isinstance(self.option_widget, ttk.Combobox):
+        kind = self.current.option_kind
+        if kind not in ("routes", "farms") or not isinstance(self.option_widget, ttk.Combobox):
             return
         if self.current.name == "Mob Farm":
             names = farm_names(self.farm_type)
         else:
-            names = sorted(p.stem for p in folder.glob("*.json")
-                           if not p.stem.endswith("_home")) if folder.exists() else []
+            # Shared recordings plus the profile's own. _home = a route's home calibration, not a route.
+            names = [n for n in data_names(kind) if not n.endswith("_home")]
         self.option_widget["values"] = names
         recording = self.current.actions and self.action_var.get() == "Record"
         if not recording and self.option_var.get() not in names:
@@ -379,7 +631,7 @@ class App:
         return self.worker is not None
 
     def start(self):
-        if self.running():
+        if self.running() or self.settings_open:
             return
         mode_cls = self.current
         option = self.option_var.get().strip() if self.option_widget is not None else ""
@@ -395,7 +647,7 @@ class App:
             if action == "Record" and not option:
                 self.log("Type a name for the new recording first.", tag="warn")
                 return
-            if action == "Record" and (FARMS_DIR / farm_type / f"{option}.json").exists():
+            if action == "Record" and (save_dir("farms") / farm_type / f"{option}.json").exists():
                 self.log(f"'{option}' already exists - it will be replaced when you press F8.", tag="warn")
             if action == "Play" and not option:
                 self.log("Pick a recording first (switch to Record to make one).", tag="warn")
@@ -435,6 +687,10 @@ class App:
 
     def _set_running_ui(self, on):
         self.start_btn.set_enabled(not on)
+        self.profile_box.config(state="disabled" if on else "readonly")
+        self.new_profile_btn.set_enabled(not on)
+        for lbl, _ in self.page_tabs.values():
+            lbl.config(cursor="arrow" if on else "hand2")
         self.stop_btn.set_enabled(on)
         for name, (lbl, _) in self.tab_widgets.items():
             lbl.config(cursor="arrow" if on else "hand2")

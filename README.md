@@ -37,30 +37,49 @@ To stop: press **F8** or the Stop button.
 | Mode | What it does |
 |---|---|
 | **AFK** | Clicks every 1–5 min (random) so Roblox doesn't kick you for idling. |
-| **Mob Farm** | Records where the mobs are (your clicks, in order), then clicks each one and waits for `leaving_combat.png` before moving to the next. |
+| **Mob Farm** | Choose timed key/click replay or enemy-detection farming from saved mob positions. |
 | **Record Route** | You play a raid once; it records your W/A/S/D movement for that map. |
 | **Raid** | Picks an available map, replays its route, fights at each room, chases enemies, then replays. |
 
+## Profiles (several people, different screens)
+Template images only match at the screen size they were captured at, and everyone tunes settings differently.
+So each person can have their own folder, `profiles/<name>/`, and pick it from the **Profile** dropdown at the
+top of the window (the choice is remembered in `local.json`, which isn't shared). Everything in it is optional:
+
+| In `profiles/<name>/` | What it does |
+|---|---|
+| `config.json` | Only the values you change, e.g. `{"afk": {"interval_max_sec": 120}}`. It's merged over the shared `config.json`. |
+| `images/` | Your own captures of any template. Ones you don't have come from the shared `images/`. |
+| `routes/`, `farms/` | Your recordings. The lists show the shared ones plus yours, and yours win on the same name. |
+
+The **⚙ Settings** tab edits all of these values. With a profile picked, it saves only what you change
+into that profile's `config.json`; with **Shared** it edits the shared `config.json`. New recordings are saved
+into the active profile. **Shared** means no profile: only the shared folders are
+used, as before. To make a profile, press **+ New** next to the dropdown and type a name (or create the folder,
+e.g. `profiles/bob/`, yourself).
+Commit your profile folder to share it; keep personal values in it rather than in the shared `config.json`.
+
 ## Mob Farm
-1. Take a screenshot while the champions are leaving combat and crop that text/icon to
-   `images/leaving_combat.png`. It appearing means the mob is dead and it's time for the next one.
-2. Open the **Mob Farm** tab and switch to **Record**. Type a name, press **Start**, and click into Roblox
-   (you have 5 seconds).
-3. Click each mob once, in the order you want them farmed. The activity log shows every click as it's
-   detected, e.g. `Click #2 detected at x=1650, y=272`. Only the positions are saved, not the timing.
-4. Press **F8** when you've clicked them all (use F8, not the Stop button, so that click isn't recorded).
-5. Switch to **Play**, pick the recording, press **Start**, and click into Roblox. It clicks mob 1, waits
-   for `leaving_combat.png`, clicks mob 2, and so on; after the last mob it starts again from the first,
-   until F8.
+Choose **Timed Replay** or **Enemy Detection** in the Mob Farm tab, then choose **Record** or **Play**:
 
-Recordings are saved in `farms/<name>.json`. Clicks are replayed at the same screen position, so keep the
-Roblox window in the same place (and the camera the same) as when you recorded.
+- **Timed Replay** captures key presses and mouse clicks with their timing. Press **F8** when the next loop
+  should begin; the interval from your last input to F8 is included at the end of each loop.
+- **Enemy Detection** records click positions in mob order. Playback waits for `leaving_combat.png` after
+  each click before moving on, and can check for a respawned enemy using `attack.png`.
 
-If the banner from the previous kill is still showing after a click, the tool waits `post_click_wait_sec` (default 4s), then waits up to `clear_wait_sec` (default 6s) for it to disappear before waiting up to `combat_timeout_sec` (default 30s) for the new kill's banner and pausing `after_kill_delay_sec` (default 0.5s).
+Recordings are kept separate in `farms/timed/` and `farms/enemy/`. Existing flat recordings in `farms/`
+remain available in the mode matching their format. In a profile, new recordings are saved under that
+profile's `farms/` folder. Clicks replay at the recorded screen positions, so keep the Roblox window and
+camera aligned with where they were recorded.
 
-**Respawn check (optional):** when `enemy_check` is `true` (default) and `images/attack.png` (`enemy_image`) exists, Mob Farm hovers each mob's position (`hover_settle_sec` 0.25s) and uses edge-based icon matching (`icon.py`) in a `+/- enemy_search_radius` px (default 150) box to verify the mob is there before clicking. If it hasn't respawned yet, it re-checks about once a second up to `respawn_wait_sec` (default 30s), then skips that mob if it still hasn't appeared. If `enemy_image` is missing, the check is turned off automatically and farming continues normally. You can tune `enemy_min_score` (default 0.5) or test detection on your screen by running `python check_icon.py`.
+Enemy Detection uses `mob_farm` settings in `config.json`. If `enemy_check` is enabled (default) and
+`images/attack.png` exists, the tool checks each mob's position and waits up to `respawn_wait_sec`
+(default 30s) for an enemy to return. It waits for the previous `leaving_combat.png` banner to clear
+before watching for the next kill.
 
-All Mob Farm settings live under `mob_farm` in `config.json`. Recordings from older versions (timed key presses and clicks) still play the old way.
+**Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
+the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press
+Start. The circles don't block the mouse, and they disappear when you press Start or switch tab.
 
 **Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
 the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press
@@ -71,12 +90,14 @@ Start. The circles don't block the mouse, and they disappear when you press Star
 ### 1. Template images
 Almost everything is already cropped from your screenshots and included in `images/`:
 - **Raid HUD:** `hud_skull.png`, `hud_room_icon.png`, `hud_enemies_zero.png`
-- **Cards:** `card_title.png`, `next_stage.png`, and `cards/*.png`
+- **Cards:** `card_title.png`, `next_stage.png`
 - **End of raid:** `results_button.png`, `retry.png` (yellow), `retry_confirm.png` (green), `retry_title.png`,
   `items_obtained.png`, `click_continue.png`
 
-These match only if the game is the same size on screen as in those screenshots. If one isn't detected,
-take a full screenshot of the game (e.g. **Win+Shift+S**) and re-crop that image from it.
+These match only if the game is the same size on screen as in those screenshots. The **Images** tab walks
+you through them one by one: get the game showing the thing, press **Test** to see whether it's found, and if
+not, press **Capture**, switch to the game, then drag a box around it on the frozen screenshot and press Enter.
+Captures are saved into your profile (`profiles/<name>/images/`), so pick or make a profile first.
 
 **Not needed yet:** the lobby images (`open_raids.png`, `start_raid.png`, `map*_button.png`). Because Raid mode
 loops with **Retry**, you can start the first raid yourself. Pick the route in the Raid tab and press Start
@@ -117,11 +138,9 @@ When you save, the log should show **3 stage changes**. If it shows a different 
 re-record.
 
 ### Cards
-`config.json` → `raid.cards.priority` is your card preference list, best first. Each name needs a cropped image of
-the card's title text at `images/cards/<name>.png`. Steady Footing, Elemental Fury and Shackles are included;
-crop more as you see them. Raids offer 2 cards; their positions are `slot_dx` (one entry per card, left to right,
-measured in widths of the "Choose a card" title). If none of your listed cards is offered, it picks by
-`fallback` (`left`, `right` or `random`). `card_title.png` and `next_stage.png` are already included.
+Raid mode picks a random card each stage, so no card images are needed. Raids offer 2 cards; their positions
+are `slot_dx` (one entry per card, left to right, measured in widths of the "Choose a card" title).
+`card_title.png` and `next_stage.png` are already included.
 
 ### 3. The "0 enemies" image
 `images/hud_enemies_zero.png` is already included, cropped from your boss-stage screenshot. If rooms aren't

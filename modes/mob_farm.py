@@ -12,7 +12,7 @@ import time
 import pyautogui
 from pynput import keyboard, mouse
 
-from core import ROOT, inp
+from core import ROOT, data_path, inp, profile_dir, save_dir
 from icon import IconMatcher
 from . import Mode, register
 
@@ -73,30 +73,46 @@ def safe_name(name):
     return re.sub(r'[<>:"/\\|?*]', "", name).strip()
 
 
+def farm_dirs():
+    """Return profile and shared recording folders, preferring the active profile."""
+    profile = profile_dir()
+    return ([profile / "farms"] if profile is not None else []) + [FARMS_DIR]
+
+
 def recording_path(name, farm_type):
     """Prefer a mode-specific recording; fall back to compatible pre-split recordings."""
-    specific = FARMS_DIR / farm_type / f"{name}.json"
-    legacy = FARMS_DIR / f"{name}.json"
-    return specific if specific.exists() else legacy
+    dirs = farm_dirs()
+    for folder in dirs:
+        specific = folder / farm_type / f"{name}.json"
+        if specific.exists():
+            return specific
+    for folder in dirs:
+        legacy = folder / f"{name}.json"
+        if legacy.exists():
+            return legacy
+    return dirs[0] / farm_type / f"{name}.json"
 
 
 def farm_names(farm_type):
     """List recordings for a mode, including compatible recordings from the old flat folder."""
-    folder = FARMS_DIR / farm_type
-    names = {p.stem for p in folder.glob("*.json")} if folder.exists() else set()
-    if not FARMS_DIR.exists():
-        return sorted(names)
-    for path in FARMS_DIR.glob("*.json"):
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, json.JSONDecodeError):
-            names.add(path.stem)
+    names = set()
+    for folder in farm_dirs():
+        mode_folder = folder / farm_type
+        if mode_folder.exists():
+            names.update(p.stem for p in mode_folder.glob("*.json"))
+        if not folder.exists():
             continue
-        if farm_type == TIMED and "events" in data and "clicks" not in data:
-            names.add(path.stem)
-        elif farm_type == ENEMY and "clicks" in data:
-            names.add(path.stem)
+        for path in folder.glob("*.json"):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                names.add(path.stem)
+                continue
+            if farm_type == TIMED and "events" in data and "clicks" not in data:
+                names.add(path.stem)
+            elif farm_type == ENEMY and "clicks" in data:
+                names.add(path.stem)
     return sorted(names)
 
 
@@ -169,7 +185,7 @@ class MobFarmMode(Mode):
         if not clicks:
             ctx.log("No clicks were recorded; not saving.")
             return
-        out = FARMS_DIR / ENEMY / f"{name}.json"
+        out = save_dir("farms") / ENEMY / f"{name}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w", encoding="utf-8") as f:
             json.dump({"name": name, "recorded": time.strftime("%Y-%m-%d %H:%M"), "clicks": clicks}, f, indent=1)
@@ -224,7 +240,7 @@ class MobFarmMode(Mode):
         length = round(time.time() - started["at"], 3)
         for key_str in sorted(held):
             events.append([length, "key_up", key_str])
-        out = FARMS_DIR / TIMED / f"{name}.json"
+        out = save_dir("farms") / TIMED / f"{name}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w", encoding="utf-8") as f:
             json.dump({"name": name, "recorded": time.strftime("%Y-%m-%d %H:%M"),
@@ -254,7 +270,7 @@ class MobFarmMode(Mode):
 
         s = {**DEFAULTS, **self.settings(ctx)}
         image = s["image"]
-        if not (ROOT / "images" / image).is_file():
+        if not data_path("images", image).is_file():
             ctx.log(f"Error: images/{image} is missing. Crop it from a screenshot of the 'leaving combat' text.")
             return
         matcher = self._load_enemy_matcher(ctx, s)
@@ -295,7 +311,7 @@ class MobFarmMode(Mode):
         if not s.get("enemy_check"):
             return None
         enemy_image = s["enemy_image"]
-        enemy_path = ROOT / "images" / enemy_image
+        enemy_path = data_path("images", enemy_image)
         if not enemy_path.is_file():
             ctx.log(f"Enemy check off: images/{enemy_image} not found.")
             return None

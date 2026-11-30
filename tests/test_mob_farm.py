@@ -159,6 +159,10 @@ class TestMobFarmMode(unittest.TestCase):
         self.patchers = [
             mock.patch.object(mob_farm, "FARMS_DIR", self.farms_dir),
             mock.patch.object(mob_farm, "ROOT", self.tmp_path),
+            mock.patch.object(mob_farm, "profile_dir", return_value=None),
+            mock.patch.object(mob_farm, "save_dir", side_effect=lambda kind: self.tmp_path / kind),
+            mock.patch.object(mob_farm, "data_path",
+                              side_effect=lambda kind, name: self.tmp_path / kind / name),
             mock.patch.object(mob_farm, "inp", mock.MagicMock()),
             mock.patch.object(mob_farm.pyautogui, "size", return_value=(1920, 1080)),
         ]
@@ -225,6 +229,20 @@ class TestMobFarmMode(unittest.TestCase):
                          self.farms_dir / "timed" / "new_timed.json")
         self.assertEqual(mob_farm.recording_path("new_timed", mob_farm.ENEMY),
                          self.farms_dir / "enemy" / "new_timed.json")
+
+    def test_active_profile_recordings_override_shared_recordings(self):
+        self._write_farm("same_name", {"name": "same_name", "clicks": [[1, 2, "left"]]})
+        profile_root = self.tmp_path / "profiles" / "active"
+        profile_recording = profile_root / "farms" / "enemy" / "same_name.json"
+        profile_recording.parent.mkdir(parents=True)
+        profile_recording.write_text(
+            json.dumps({"name": "same_name", "clicks": [[3, 4, "right"]]}), encoding="utf-8"
+        )
+
+        with mock.patch.object(mob_farm, "profile_dir", return_value=profile_root):
+            self.assertEqual(mob_farm.recording_path("same_name", mob_farm.ENEMY), profile_recording)
+            self.assertEqual(mob_farm.click_points("same_name"), [(3, 4, "1 R")])
+            self.assertIn("same_name", mob_farm.farm_names(mob_farm.ENEMY))
 
     def test_mob_already_there_and_banner_still_visible(self):
         self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})
