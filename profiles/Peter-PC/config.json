@@ -1,0 +1,13 @@
+{
+  "match_confidence": 0.85,
+  "raid": {
+    "cards": {
+      "priority": [
+        "Elemental Fury",
+        "Steady Footing",
+        "Shackles"
+      ],
+      "fallback": "left"
+    }
+  }
+}
