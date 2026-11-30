@@ -108,6 +108,7 @@
       "min_sword_brightness": 110
     },
     "stages_per_raid": 3,
-    "reuse_first_stage": true
+    "reuse_first_stage": true,
+    "dash_min_hold_sec": 0.08
   }
 }

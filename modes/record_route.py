@@ -8,6 +8,7 @@ Keep your hands off the keyboard until it says go.
 
 Controls while recording:
   W A S D / Space  -> recorded
+  Q                -> recorded (dash); replayed at the same moment in Raid mode
   F6               -> "fight stop": mark that you've reached a room and are stopping to fight.
                       The waiting time after F6 is cut out; Raid mode fights there instead.
   F7               -> "next stage" marker. Usually NOT needed: when the recorder sees the
@@ -24,7 +25,7 @@ from pynput import keyboard
 from core import HUD, Homing, home_paths, save_dir
 from . import Mode, register
 
-TRACKED = {"w", "a", "s", "d", "space"}
+TRACKED = {"w", "a", "s", "d", "space", "q"}  # q = dash
 
 
 def _name(key):
