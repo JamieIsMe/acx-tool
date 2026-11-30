@@ -143,6 +143,24 @@ class TestIconMatcher(unittest.TestCase):
             self.assertLess(max(neg_scores), 0.45)
             self.assertLess(float(np.mean(elapsed_ms)), 100.0)
 
+    def test_multiple_icon_templates_are_searched(self):
+        first = _make_synthetic_icon()
+        second = cv2.rotate(first, cv2.ROTATE_90_CLOCKWISE)
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / "first.png", Path(tmp) / "second.png"]
+            cv2.imwrite(str(paths[0]), first)
+            cv2.imwrite(str(paths[1]), second)
+            matcher = IconMatcher(paths, scales=(1.0,), min_score=0.7)
+
+            scene = np.full((120, 120), 100, dtype=np.uint8)
+            mask = second[:, :, 3] > 128
+            icon_gray = cv2.cvtColor(second[:, :, :3], cv2.COLOR_BGR2GRAY)
+            scene[30:74, 40:84][mask] = icon_gray[mask]
+
+            score, box = matcher.find(scene)
+            self.assertGreaterEqual(score, 0.7)
+            self.assertIsNotNone(box)
+
 
 class TestProfilePaths(unittest.TestCase):
     def test_routes_resolve_from_route_folders_with_profile_precedence(self):
@@ -304,9 +322,35 @@ class TestMobFarmMode(unittest.TestCase):
             self.assertEqual(mob_farm.click_points("shared_farm"), [])
 
     def test_image_guide_includes_profile_captures_for_mob_farm(self):
-        steps = guide_steps({"mob_farm": {"image": "leaving_combat.png", "enemy_image": "attack.png"}})
+        steps = guide_steps({
+            "mob_farm": {"image": "leaving_combat.png", "enemy_image": "attack_icons/attack.png"}
+        })
         self.assertIn("leaving_combat.png", [step["file"] for step in steps])
-        self.assertIn("attack.png", [step["file"] for step in steps])
+        self.assertIn("attack_icons/attack.png", [step["file"] for step in steps])
+
+    def test_attack_icon_paths_include_profile_shared_and_legacy_images(self):
+        profile_icons = self.profile_root / "images" / "attack_icons"
+        shared_root = self.tmp_path / "shared"
+        shared_icons = shared_root / "images" / "attack_icons"
+        profile_icons.mkdir(parents=True)
+        shared_icons.mkdir(parents=True)
+        profile_image = profile_icons / "profile.png"
+        shared_image = shared_icons / "shared.png"
+        cv2.imwrite(str(profile_image), self.icon)
+        cv2.imwrite(str(shared_image), self.icon)
+
+        with mock.patch.object(mob_farm, "SHARED_DIR", shared_root):
+            paths = mob_farm.attack_icon_paths("attack_icons/attack.png")
+
+        self.assertEqual(paths, [profile_image, shared_image, self.images_dir / "attack.png"])
+
+    def test_attack_icon_threshold_cannot_be_lowered_below_point_seven(self):
+        ctx = FakeCtx(config={"mob_farm": {"enemy_min_score": 0.5}})
+        with mock.patch.object(mob_farm, "attack_icon_paths", return_value=[self.images_dir / "attack.png"]):
+            matcher = mob_farm.MobFarmMode._load_enemy_matcher(
+                ctx, {"enemy_check": True, "enemy_image": "attack_icons/attack.png", "enemy_min_score": 0.5}
+            )
+        self.assertEqual(matcher.min_score, 0.7)
 
     def test_record_saves_to_active_profile_farm_folder(self):
         profile_farms = self.tmp_path / "profiles" / "active" / "farms"

@@ -11,21 +11,27 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import ROOT, Context, data_path, load_config
+from core import ROOT, Context, load_config
 from icon import IconMatcher
-from modes.mob_farm import DEFAULTS, search_region
+from modes.mob_farm import (
+    DEFAULTS,
+    attack_icon_min_score,
+    attack_icon_paths,
+    search_region,
+)
 
 
 def main():
     cfg = load_config()
     s = {**DEFAULTS, **cfg.get("mob_farm", {})}
-    icon_path = data_path("images", s["enemy_image"])
-    if not icon_path.is_file():
-        print(f"Error: {icon_path} not found.")
+    icon_paths = attack_icon_paths(s.get("enemy_image"))
+    if not icon_paths:
+        print("Error: no attack icon PNGs found in images/attack_icons or images/attack.png.")
         return
 
-    matcher = IconMatcher(icon_path, min_score=s["enemy_min_score"])
-    print(f"Hover over a mob within 5s to test images/{s['enemy_image']}...")
+    min_score = attack_icon_min_score(s["enemy_min_score"])
+    matcher = IconMatcher(icon_paths, min_score=min_score)
+    print(f"Hover over a mob within 5s to test {len(icon_paths)} attack icon image(s) (minimum score {min_score:.2f})...")
     for remaining in range(5, 0, -1):
         print(f"  {remaining}...")
         time.sleep(1)
@@ -41,9 +47,9 @@ def main():
     if box is not None:
         x, y, w, h = box
         cv2.rectangle(bgr, (x, y), (x + w, y + h), (0, 255, 0), 2)
-        print(f"FOUND at {box} in region {region} — score: {score:.3f} (min {s['enemy_min_score']})")
+        print(f"FOUND at {box} in region {region} — score: {score:.3f} (min {min_score})")
     else:
-        print(f"NOT FOUND in region {region} — best score: {score:.3f} (min {s['enemy_min_score']})")
+        print(f"NOT FOUND in region {region} — best score: {score:.3f} (min {min_score})")
 
     out = ROOT / "debug_icon.png"
     cv2.imwrite(str(out), bgr)

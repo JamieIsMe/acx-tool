@@ -50,7 +50,8 @@ STEPS = [
     (("mob_farm", "image"), "Leaving combat",
      "After a mob is defeated: crop the leaving-combat banner used to advance to the next mob."),
     (("mob_farm", "enemy_image"), "Mob target icon",
-     "Near a mob: crop the attack icon used to check whether the mob has respawned."),
+     "Near a mob: crop the attack icon used to check whether the mob has respawned. Add more PNG variants "
+     "to your profile's images/attack_icons/ folder if needed."),
 ]
 
 

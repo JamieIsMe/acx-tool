@@ -66,7 +66,7 @@ Choose **Timed Replay** or **Enemy Detection** in the Mob Farm tab, then choose 
 - **Timed Replay** captures key presses and mouse clicks with their timing. Press **F8** when the next loop
   should begin; the interval from your last input to F8 is included at the end of each loop.
 - **Enemy Detection** records click positions in mob order. Playback waits for `leaving_combat.png` after
-  each click before moving on, and can check for a respawned enemy using `attack.png`.
+  each click before moving on, and can check for a respawned enemy using attack icon templates.
 
 Recordings are kept separate in `profiles/<name>/farms/timed/` and
 `profiles/<name>/farms/targeted/`. Older `farms/enemy/` recordings inside a profile remain readable and new
@@ -75,10 +75,13 @@ their format. Clicks replay at the recorded screen positions, so keep the Roblox
 with where they were recorded.
 
 Enemy Detection uses `mob_farm` settings in `shared/config.json`. If `enemy_check` is enabled (default) and
-`shared/images/attack.png` or the profile override exists, the tool checks each mob's position and waits up to `respawn_wait_sec`
+an attack icon template exists, the tool checks each mob's position and waits up to `respawn_wait_sec`
 (default 30s) for an enemy to return. It waits for the previous `leaving_combat.png` banner to clear
-before watching for the next kill. Select your profile and use the **Images** tab to capture your own
-`leaving_combat.png` and `attack.png` templates if either is missing or does not match your screen.
+before watching for the next kill. The minimum attack icon match score is 0.7. PNGs in
+`shared/images/attack_icons/` and `profiles/<name>/images/attack_icons/` are all checked. Select your profile
+and use the **Images** tab to capture `leaving_combat.png` and `attack_icons/attack.png`; add alternate
+attack icon PNGs to your profile's `images/attack_icons/` folder. Older `images/attack.png` templates remain
+supported.
 To manually test the target icon near your cursor, run `python tests/check_icon.py` from the project root.
 
 **Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where

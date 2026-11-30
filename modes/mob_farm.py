@@ -12,13 +12,14 @@ import time
 import pyautogui
 from pynput import keyboard, mouse
 
-from core import data_path, inp, profile_dir, save_dir
+from core import SHARED_DIR, data_path, inp, profile_dir, save_dir
 from icon import IconMatcher
 from . import Mode, register
 
 TIMED = "timed"
 TARGETED = "targeted"
 LEGACY_TARGETED = "enemy"
+MIN_ATTACK_ICON_SCORE = 0.7
 
 DEFAULTS = {
     "image": "leaving_combat.png",   # appears when the champions have killed the mob
@@ -27,9 +28,9 @@ DEFAULTS = {
     "after_kill_delay_sec": 0.5,     # pause after the image appears, before the next click
     "post_click_wait_sec": 4,        # pause right after clicking so the previous kill's ~3.5s banner clears
     "enemy_check": True,             # hover each mob spot and look for enemy_image before clicking
-    "enemy_image": "attack.png",
+    "enemy_image": "attack_icons/attack.png",
     "enemy_search_radius": 150,
-    "enemy_min_score": 0.5,
+    "enemy_min_score": MIN_ATTACK_ICON_SCORE,
     "respawn_wait_sec": 30,
     "hover_settle_sec": 0.25,
 }
@@ -77,6 +78,37 @@ def farm_dirs():
     """Return only the active profile's recording folder."""
     profile = profile_dir()
     return [profile / "farms"] if profile is not None else []
+
+
+def attack_icon_paths(legacy_image=None):
+    """Return profile and shared attack templates, plus configured and legacy single-image paths."""
+    roots = []
+    profile = profile_dir()
+    if profile is not None:
+        roots.append(profile / "images" / "attack_icons")
+    roots.append(SHARED_DIR / "images" / "attack_icons")
+
+    paths = []
+    seen = set()
+    for root in roots:
+        if root.is_dir():
+            for path in sorted(root.glob("*.png")):
+                if path.is_file() and path not in seen:
+                    paths.append(path)
+                    seen.add(path)
+
+    for name in dict.fromkeys((legacy_image, "attack.png")):
+        if name:
+            path = data_path("images", name)
+            if path.is_file() and path not in seen:
+                paths.append(path)
+                seen.add(path)
+    return paths
+
+
+def attack_icon_min_score(configured):
+    """Keep attack matching at least as strict as the minimum supported threshold."""
+    return max(MIN_ATTACK_ICON_SCORE, float(configured))
 
 
 def recording_path(name, farm_type):
@@ -321,15 +353,14 @@ class MobFarmMode(Mode):
     def _load_enemy_matcher(ctx, s):
         if not s.get("enemy_check"):
             return None
-        enemy_image = s["enemy_image"]
-        enemy_path = data_path("images", enemy_image)
-        if not enemy_path.is_file():
-            ctx.log(f"Enemy check off: images/{enemy_image} not found.")
+        icon_paths = attack_icon_paths(s.get("enemy_image"))
+        if not icon_paths:
+            ctx.log("Enemy check off: no attack icon PNGs found in images/attack_icons or images/attack.png.")
             return None
         try:
-            return IconMatcher(enemy_path, min_score=s["enemy_min_score"])
+            return IconMatcher(icon_paths, min_score=attack_icon_min_score(s["enemy_min_score"]))
         except Exception as e:
-            ctx.log(f"Enemy check off: couldn't load images/{enemy_image} ({e}).")
+            ctx.log(f"Enemy check off: couldn't load attack icon images ({e}).")
             return None
 
     def _wait_for_mob(self, ctx, matcher, x, y, s, idx, total):

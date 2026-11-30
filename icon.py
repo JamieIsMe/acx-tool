@@ -26,16 +26,21 @@ class IconMatcher:
     """Matches an icon template against a greyscale image using oriented edges."""
 
     def __init__(self, path, scales=DEFAULT_SCALES, min_score=0.5, tolerance=2):
-        self.path = Path(path)
+        paths = [path] if isinstance(path, (str, Path)) else list(path)
+        if not paths:
+            raise ValueError("At least one template image is required")
+        self.paths = tuple(Path(template) for template in paths)
+        self.path = self.paths[0]
         self.scales = tuple(scales)
         self.min_score = float(min_score)
         self.tolerance = max(0, int(tolerance))
 
-        raw = cv2.imread(str(self.path), cv2.IMREAD_UNCHANGED)
-        if raw is None:
-            raise ValueError(f"Could not read template image: {self.path}")
-
-        self._templates = self._build_templates(raw)
+        self._templates = []
+        for template_path in self.paths:
+            raw = cv2.imread(str(template_path), cv2.IMREAD_UNCHANGED)
+            if raw is None:
+                raise ValueError(f"Could not read template image: {template_path}")
+            self._templates.extend(self._build_templates(raw))
         k = 2 * self.tolerance + 1
         self._kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)) if self.tolerance > 0 else None
 

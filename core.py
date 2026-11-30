@@ -94,7 +94,8 @@ def create_profile(name):
     name = re.sub(r'[<>:"/\\|?*]', "", name or "").strip().strip(".")
     if not name:
         return ""
-    (PROFILES_DIR / name).mkdir(parents=True, exist_ok=True)
+    profile = PROFILES_DIR / name
+    (profile / "images" / "attack_icons").mkdir(parents=True, exist_ok=True)
     return set_profile(name)
 
 
