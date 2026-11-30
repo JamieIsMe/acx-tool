@@ -37,20 +37,30 @@ To stop: press **F8** or the Stop button.
 | Mode | What it does |
 |---|---|
 | **AFK** | Clicks every 1–5 min (random) so Roblox doesn't kick you for idling. |
-| **Mob Farm** | Records your key presses and clicks once, then replays them on a loop. |
+| **Mob Farm** | Records where the mobs are (your clicks, in order), then clicks each one and waits for `leaving_combat.png` before moving to the next. |
 | **Record Route** | You play a raid once; it records your W/A/S/D movement for that map. |
 | **Raid** | Picks an available map, replays its route, fights at each room, chases enemies, then replays. |
 
 ## Mob Farm
-1. Open the **Mob Farm** tab and switch to **Record**. Type a name, press **Start**, and click into Roblox
+1. Take a screenshot while the champions are leaving combat and crop that text/icon to
+   `images/leaving_combat.png`. It appearing means the mob is dead and it's time for the next one.
+2. Open the **Mob Farm** tab and switch to **Record**. Type a name, press **Start**, and click into Roblox
    (you have 5 seconds).
-2. Play normally: movement keys, other keys and left/right clicks are all recorded, with their timing.
-3. Press **F8** when the next loop should begin. The time between your last action and F8 becomes the
-   wait at the end of each loop, e.g. for mobs to respawn.
-4. Switch to **Play**, pick the recording, press **Start**, and click into Roblox. It repeats until F8.
+3. Click each mob once, in the order you want them farmed. The activity log shows every click as it's
+   detected, e.g. `Click #2 detected at x=1650, y=272`. Only the positions are saved, not the timing.
+4. Press **F8** when you've clicked them all (use F8, not the Stop button, so that click isn't recorded).
+5. Switch to **Play**, pick the recording, press **Start**, and click into Roblox. It clicks mob 1, waits
+   for `leaving_combat.png`, clicks mob 2, and so on; after the last mob it starts again from the first,
+   until F8.
 
 Recordings are saved in `farms/<name>.json`. Clicks are replayed at the same screen position, so keep the
 Roblox window in the same place (and the camera the same) as when you recorded.
+
+If the banner from the previous kill is still showing after a click, the tool waits `post_click_wait_sec` (default 4s), then waits up to `clear_wait_sec` (default 6s) for it to disappear before waiting up to `combat_timeout_sec` (default 30s) for the new kill's banner and pausing `after_kill_delay_sec` (default 0.5s).
+
+**Respawn check (optional):** when `enemy_check` is `true` (default) and `images/attack.png` (`enemy_image`) exists, Mob Farm hovers each mob's position (`hover_settle_sec` 0.25s) and uses edge-based icon matching (`icon.py`) in a `+/- enemy_search_radius` px (default 150) box to verify the mob is there before clicking. If it hasn't respawned yet, it re-checks about once a second up to `respawn_wait_sec` (default 30s), then skips that mob if it still hasn't appeared. If `enemy_image` is missing, the check is turned off automatically and farming continues normally. You can tune `enemy_min_score` (default 0.5) or test detection on your screen by running `python check_icon.py`.
+
+All Mob Farm settings live under `mob_farm` in `config.json`. Recordings from older versions (timed key presses and clicks) still play the old way.
 
 **Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
 the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press

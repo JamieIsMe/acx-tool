@@ -18,6 +18,19 @@
     "change_threshold": 6,
     "zero_confidence": 0.9
   },
+  "mob_farm": {
+    "image": "leaving_combat.png",
+    "combat_timeout_sec": 30,
+    "clear_wait_sec": 6,
+    "after_kill_delay_sec": 0.5,
+    "post_click_wait_sec": 4,
+    "enemy_check": true,
+    "enemy_image": "attack.png",
+    "enemy_search_radius": 150,
+    "enemy_min_score": 0.5,
+    "respawn_wait_sec": 30,
+    "hover_settle_sec": 0.3
+  },
   "raid": {
     "maps": {
       "Marines": {
