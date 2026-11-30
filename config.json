@@ -64,14 +64,13 @@
         "Steady Footing",
         "Shackles"
       ],
-      "fallback": "middle",
+      "fallback": "left",
       "confirm_image": "next_stage.png",
       "slot_dx": [
-        -1.51,
-        0,
-        1.51
+        -0.76,
+        0.75
       ],
-      "slot_dy": 1.19
+      "slot_dy": 1.2
     },
     "end": {
       "max_seconds": 120,

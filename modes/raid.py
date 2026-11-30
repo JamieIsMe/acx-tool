@@ -358,7 +358,8 @@ class RaidMode(Mode):
             return False
         ctx.sleep(0.8)  # let the cards finish animating in
 
-        # Where each card is, by position relative to the "Choose a card" title.
+        # Where each card is, by position relative to the "Choose a card" title (raid.cards.slot_dx: one
+        # entry per card, left to right, in title widths).
         tx, ty, tw, th = title
         slot_centres = [(int(tx + tw / 2 + dx * tw), int(ty + th / 2 + c["slot_dy"] * tw)) for dx in c["slot_dx"]]
 
@@ -371,9 +372,12 @@ class RaidMode(Mode):
                 label = name
                 break
         if not target:
-            slots = {"left": 0, "middle": 1, "right": 2}
-            i = slots.get(c.get("fallback", "middle"), random.randint(0, 2))
-            target, label = slot_centres[i], f"{['left', 'middle', 'right'][i]} card (fallback)"
+            n = len(slot_centres)
+            fb = c.get("fallback", "left")
+            if fb == "middle" and n % 2 == 0:
+                fb = "left"  # no middle card when there's an even number
+            i = {"left": 0, "middle": n // 2, "right": n - 1}.get(fb, random.randint(0, n - 1))
+            target, label = slot_centres[i], f"{['left', 'right'][i] if n == 2 else f'card {i + 1}'} card (fallback)"
 
         for attempt in range(1, 4):
             ctx.log(f"Picking card: {label}" + (f" (attempt {attempt})" if attempt > 1 else ""))

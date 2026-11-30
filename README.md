@@ -109,8 +109,9 @@ re-record.
 ### Cards
 `config.json` → `raid.cards.priority` is your card preference list, best first. Each name needs a cropped image of
 the card's title text at `images/cards/<name>.png`. Steady Footing, Elemental Fury and Shackles are included;
-crop more as you see them. If none of your listed cards is offered, it picks by `fallback` (`left`,
-`middle`, `right` or `random`). `card_title.png` and `next_stage.png` are already included.
+crop more as you see them. Raids offer 2 cards; their positions are `slot_dx` (one entry per card, left to right,
+measured in widths of the "Choose a card" title). If none of your listed cards is offered, it picks by
+`fallback` (`left`, `right` or `random`). `card_title.png` and `next_stage.png` are already included.
 
 ### 3. The "0 enemies" image
 `images/hud_enemies_zero.png` is already included, cropped from your boss-stage screenshot. If rooms aren't
