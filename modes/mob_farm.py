@@ -1,8 +1,8 @@
 """Mob Farm offers timed input replay and enemy-detection farming.
 
 Timed recordings save keys, mouse clicks, and timing under the active profile's farms/timed/. Enemy
-recordings save click positions under the active profile's farms/enemy/ and advance after the leaving-combat image appears.
-Compatible flat recordings inside the active profile remain readable.
+recordings save click positions under the active profile's farms/targeted/ and advance after the
+leaving-combat image appears. Compatible legacy recordings inside the active profile remain readable.
 """
 
 import json
@@ -17,7 +17,8 @@ from icon import IconMatcher
 from . import Mode, register
 
 TIMED = "timed"
-ENEMY = "enemy"
+TARGETED = "targeted"
+LEGACY_TARGETED = "enemy"
 
 DEFAULTS = {
     "image": "leaving_combat.png",   # appears when the champions have killed the mob
@@ -83,8 +84,11 @@ def recording_path(name, farm_type):
     dirs = farm_dirs()
     if not dirs:
         return None
-    for folder in dirs:
-        specific = folder / farm_type / f"{name}.json"
+    mode_folders = [folder / farm_type for folder in dirs]
+    if farm_type == TARGETED:
+        mode_folders.extend(folder / LEGACY_TARGETED for folder in dirs)
+    for mode_folder in mode_folders:
+        specific = mode_folder / f"{name}.json"
         if specific.exists():
             return specific
     for folder in dirs:
@@ -98,9 +102,12 @@ def farm_names(farm_type):
     """List this profile's recordings for a mode, including legacy flat files."""
     names = set()
     for folder in farm_dirs():
-        mode_folder = folder / farm_type
-        if mode_folder.exists():
-            names.update(p.stem for p in mode_folder.glob("*.json"))
+        mode_folders = [folder / farm_type]
+        if farm_type == TARGETED:
+            mode_folders.append(folder / LEGACY_TARGETED)
+        for mode_folder in mode_folders:
+            if mode_folder.exists():
+                names.update(p.stem for p in mode_folder.glob("*.json"))
         if not folder.exists():
             continue
         for path in folder.glob("*.json"):
@@ -112,12 +119,12 @@ def farm_names(farm_type):
                 continue
             if farm_type == TIMED and "events" in data and "clicks" not in data:
                 names.add(path.stem)
-            elif farm_type == ENEMY and "clicks" in data:
+            elif farm_type == TARGETED and "clicks" in data:
                 names.add(path.stem)
     return sorted(names)
 
 
-def click_points(name, farm_type=ENEMY):
+def click_points(name, farm_type=TARGETED):
     """Where a recording clicks, in order: [(x, y, label)]. Right clicks are labelled e.g. '2 R'.
     Empty list if the recording doesn't exist."""
     path = recording_path(name, farm_type)
@@ -151,12 +158,12 @@ class MobFarmMode(Mode):
 
     def run(self, ctx):
         if getattr(ctx, "action", "Play") == "Record":
-            self.record(ctx, getattr(ctx, "farm_type", ENEMY))
+            self.record(ctx, getattr(ctx, "farm_type", TARGETED))
         else:
-            self.play(ctx, getattr(ctx, "farm_type", ENEMY))
+            self.play(ctx, getattr(ctx, "farm_type", TARGETED))
 
     # ---- recording -----------------------------------------------------------------
-    def record(self, ctx, farm_type=ENEMY):
+    def record(self, ctx, farm_type=TARGETED):
         if farm_type == TIMED:
             self.record_timed(ctx)
         else:
@@ -186,7 +193,7 @@ class MobFarmMode(Mode):
         if not clicks:
             ctx.log("No clicks were recorded; not saving.")
             return
-        out = save_dir("farms") / ENEMY / f"{name}.json"
+        out = save_dir("farms") / TARGETED / f"{name}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         with open(out, "w", encoding="utf-8") as f:
             json.dump({"name": name, "recorded": time.strftime("%Y-%m-%d %H:%M"), "clicks": clicks}, f, indent=1)
@@ -251,7 +258,7 @@ class MobFarmMode(Mode):
         ctx.log(f"Saved {out.name}: {length:.1f}s loop, {keys} key presses, {clicks} clicks.")
 
     # ---- playback ------------------------------------------------------------------
-    def play(self, ctx, farm_type=ENEMY):
+    def play(self, ctx, farm_type=TARGETED):
         name = ctx.option
         path = recording_path(name, farm_type)
         if path is None:

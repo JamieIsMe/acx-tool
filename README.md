@@ -69,7 +69,8 @@ Choose **Timed Replay** or **Enemy Detection** in the Mob Farm tab, then choose 
   each click before moving on, and can check for a respawned enemy using `attack.png`.
 
 Recordings are kept separate in `profiles/<name>/farms/timed/` and
-`profiles/<name>/farms/enemy/`. Older flat recordings inside a profile remain available in the mode matching
+`profiles/<name>/farms/targeted/`. Older `farms/enemy/` recordings inside a profile remain readable and new
+recordings are saved under `targeted/`. Older flat recordings inside a profile remain available in the mode matching
 their format. Clicks replay at the recorded screen positions, so keep the Roblox window and camera aligned
 with where they were recorded.
 

@@ -18,7 +18,7 @@ from core import (ROOT, Context, active_profile, create_profile, list_profiles, 
                   route_names,
                   overridden_paths, save_config, save_dir, set_profile)
 from modes import MODES
-from modes.mob_farm import ENEMY, TIMED, click_points, farm_names
+from modes.mob_farm import TARGETED, TIMED, click_points, farm_names
 from onboarding import ImageGuide
 from overlay import ClickOverlay
 
@@ -89,7 +89,7 @@ class App:
         self.current = self.modes[0]
         self.option_values = {}  # remembered option per mode while the app is open
         self.action_values = {}  # remembered Play/Record choice per mode
-        self.farm_type = ENEMY
+        self.farm_type = TARGETED
         self.countdown_until = None
         self.overlay = ClickOverlay(root)
         self.clicks_btn = None
@@ -484,7 +484,7 @@ class App:
         self.clicks_btn = None
         self.action_btns = {}
         self.farm_type_btns = {}
-        self.farm_type_var = tk.StringVar(value=self.farm_type if mode.name == "Mob Farm" else ENEMY)
+        self.farm_type_var = tk.StringVar(value=self.farm_type if mode.name == "Mob Farm" else TARGETED)
         if mode.name == "Mob Farm":
             row = tk.Frame(inner, bg=C["panel"])
             row.pack(fill="x", pady=(12, 0))
@@ -492,7 +492,7 @@ class App:
                      width=10, anchor="w").pack(side="left")
             seg = tk.Frame(row, bg=C["field"], highlightthickness=1, highlightbackground=C["border"])
             seg.pack(side="left")
-            for value, label in ((TIMED, "Timed Replay"), (ENEMY, "Enemy Detection")):
+            for value, label in ((TIMED, "Timed Replay"), (TARGETED, "Enemy Detection")):
                 b = tk.Label(seg, text=label, font=f(10, "bold"), padx=12, pady=5, cursor="hand2")
                 b.pack(side="left")
                 b.bind("<Button-1>", lambda e, v=value: self._set_farm_type(v))
@@ -583,7 +583,7 @@ class App:
 
     def _show_clicks(self):
         name = self.option_var.get().strip()
-        if self.current.name != "Mob Farm" or self.farm_type != ENEMY:
+        if self.current.name != "Mob Farm" or self.farm_type != TARGETED:
             return
         points = click_points(name, self.farm_type)
         if not points:
@@ -649,7 +649,7 @@ class App:
             return
         action = self.action_var.get() if mode_cls.actions else ""
         if mode_cls.option_kind == "farms":
-            farm_type = self.farm_type if mode_cls.name == "Mob Farm" else ENEMY
+            farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
             if action == "Record" and not option:
                 self.log("Type a name for the new recording first.", tag="warn")
                 return
@@ -662,7 +662,7 @@ class App:
         self._hide_clicks()
         self.ctx = Context(load_config(), self.log, option)  # config is re-read every start
         self.ctx.action = action
-        self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else ENEMY
+        self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
         self.raids_lbl.config(text="")
         self._set_running_ui(True)
         self.countdown_until = time.time() + START_DELAY

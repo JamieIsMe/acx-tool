@@ -263,37 +263,44 @@ class TestMobFarmMode(unittest.TestCase):
         (self.farms_dir / "timed" / "new_timed.json").write_text(
             json.dumps({"name": "new_timed", "events": [], "length": 1}), encoding="utf-8"
         )
-        (self.farms_dir / "enemy").mkdir()
-        (self.farms_dir / "enemy" / "new_timed.json").write_text(
+        (self.farms_dir / "targeted").mkdir()
+        (self.farms_dir / "targeted" / "new_timed.json").write_text(
             json.dumps({"name": "new_timed", "clicks": [[3, 4, "left"]]}), encoding="utf-8"
         )
+        legacy_targeted = self.farms_dir / "enemy" / "old_targeted.json"
+        legacy_targeted.parent.mkdir()
+        legacy_targeted.write_text(
+            json.dumps({"name": "old_targeted", "clicks": [[5, 6, "left"]]}), encoding="utf-8"
+        )
 
-        self.assertEqual(mob_farm.farm_names(mob_farm.ENEMY), ["legacy_enemy", "new_timed"])
+        self.assertEqual(mob_farm.farm_names(mob_farm.TARGETED),
+                         ["legacy_enemy", "new_timed", "old_targeted"])
         self.assertEqual(mob_farm.farm_names(mob_farm.TIMED), ["legacy_timed", "new_timed"])
         self.assertTrue((self.farms_dir / "legacy_enemy.json").exists())
         self.assertEqual(mob_farm.recording_path("new_timed", mob_farm.TIMED),
                          self.farms_dir / "timed" / "new_timed.json")
-        self.assertEqual(mob_farm.recording_path("new_timed", mob_farm.ENEMY),
-                         self.farms_dir / "enemy" / "new_timed.json")
+        self.assertEqual(mob_farm.recording_path("new_timed", mob_farm.TARGETED),
+                         self.farms_dir / "targeted" / "new_timed.json")
+        self.assertEqual(mob_farm.recording_path("old_targeted", mob_farm.TARGETED), legacy_targeted)
 
     def test_farms_are_profile_only(self):
-        profile_recording = self.farms_dir / "enemy" / "profile_farm.json"
+        profile_recording = self.farms_dir / "targeted" / "profile_farm.json"
         profile_recording.parent.mkdir()
         profile_recording.write_text(
             json.dumps({"name": "profile_farm", "clicks": [[3, 4, "right"]]}), encoding="utf-8"
         )
-        shared_recording = self.tmp_path / "farms" / "enemy" / "shared_farm.json"
+        shared_recording = self.tmp_path / "farms" / "targeted" / "shared_farm.json"
         shared_recording.parent.mkdir(parents=True)
         shared_recording.write_text(
             json.dumps({"name": "shared_farm", "clicks": [[1, 2, "left"]]}), encoding="utf-8"
         )
 
-        self.assertEqual(mob_farm.recording_path("profile_farm", mob_farm.ENEMY), profile_recording)
+        self.assertEqual(mob_farm.recording_path("profile_farm", mob_farm.TARGETED), profile_recording)
         self.assertEqual(mob_farm.click_points("profile_farm"), [(3, 4, "1 R")])
-        self.assertEqual(mob_farm.farm_names(mob_farm.ENEMY), ["profile_farm"])
+        self.assertEqual(mob_farm.farm_names(mob_farm.TARGETED), ["profile_farm"])
         with mock.patch.object(mob_farm, "profile_dir", return_value=None):
-            self.assertEqual(mob_farm.farm_names(mob_farm.ENEMY), [])
-            self.assertIsNone(mob_farm.recording_path("shared_farm", mob_farm.ENEMY))
+            self.assertEqual(mob_farm.farm_names(mob_farm.TARGETED), [])
+            self.assertIsNone(mob_farm.recording_path("shared_farm", mob_farm.TARGETED))
             self.assertEqual(mob_farm.click_points("shared_farm"), [])
 
     def test_image_guide_includes_profile_captures_for_mob_farm(self):
@@ -318,9 +325,9 @@ class TestMobFarmMode(unittest.TestCase):
 
         with mock.patch.object(mob_farm, "save_dir", return_value=profile_farms), \
                 mock.patch.object(mob_farm.mouse, "Listener", FakeListener):
-            mob_farm.MobFarmMode().record(ctx, mob_farm.ENEMY)
+            mob_farm.MobFarmMode().record(ctx, mob_farm.TARGETED)
 
-        self.assertTrue((profile_farms / "enemy" / "profile_farm.json").is_file())
+        self.assertTrue((profile_farms / "targeted" / "profile_farm.json").is_file())
 
     def test_mob_already_there_and_banner_still_visible(self):
         self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})
@@ -500,7 +507,7 @@ class TestMobFarmMode(unittest.TestCase):
         with mock.patch.object(mob_farm.mouse, "Listener", FakeListener):
             mob_farm.MobFarmMode().record(ctx)
 
-        saved = json.loads((self.farms_dir / "enemy" / "my_spot.json").read_text(encoding="utf-8"))
+        saved = json.loads((self.farms_dir / "targeted" / "my_spot.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["name"], "my_spot")
         self.assertEqual(saved["clicks"], [[1650, 272, "left"], [800, 400, "right"]])
         self.assertNotIn("events", saved)
@@ -520,7 +527,7 @@ class TestMobFarmMode(unittest.TestCase):
         ctx_empty = FakeCtx(option="empty_spot")
         with mock.patch.object(mob_farm.mouse, "Listener", EmptyListener):
             mob_farm.MobFarmMode().record(ctx_empty)
-        self.assertFalse((self.farms_dir / "enemy" / "empty_spot.json").exists())
+        self.assertFalse((self.farms_dir / "targeted" / "empty_spot.json").exists())
 
     def test_timed_recording_uses_separate_directory_and_saves_timing_events(self):
         class FakeKeyboardListener:
@@ -558,7 +565,7 @@ class TestMobFarmMode(unittest.TestCase):
         self.assertIn("length", saved)
         self.assertEqual([event[1] for event in saved["events"]],
                          ["key_down", "key_up", "mouse_down", "mouse_up"])
-        self.assertFalse((self.farms_dir / "enemy" / "same_name.json").exists())
+        self.assertFalse((self.farms_dir / "targeted" / "same_name.json").exists())
 
     def test_missing_mob_farm_config_uses_defaults(self):
         self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})
