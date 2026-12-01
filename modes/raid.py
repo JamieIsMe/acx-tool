@@ -625,22 +625,28 @@ class RaidMode(Mode):
             zero = hud.enemies_zero(cur)
             if boss_fight and not zero:
                 self.boss_seen = True  # the boss (or its adds) is on the counter
+            if boss_fight and now - last_raid_end_check >= 5 and raid_s.get("images"):
+                last_raid_end_check = now
+                if self.raid_failed(ctx, raid_s["images"]):
+                    ctx.log("Raid loss screen detected during boss fight; handing off to retry handling.")
+                    result = "END"
+                    break
             boss_counter_waiting = boss_fight and now - start > f["min_seconds"] and zero
-            if boss_counter_waiting and self.boss_seen:
+            boss_spawn_wait = f.get("boss_spawn_wait_sec", 20)
+            if boss_counter_waiting and (
+                self.boss_seen or now - start > boss_spawn_wait
+            ):
                 self.boss_dead = True
-                ctx.log(f"Enemies counter is 0: boss defeated ({now - start:.0f}s)")
+                if self.boss_seen:
+                    ctx.log(f"Enemies counter is 0: boss defeated ({now - start:.0f}s)")
+                else:
+                    ctx.log(f"Boss counter stayed at 0 past spawn wait ({now - start:.0f}s)")
                 result = "END"
                 break
             if boss_counter_waiting:
                 last_change = now
 
             if boss_fight:
-                if now - last_raid_end_check >= 5 and raid_s.get("images"):
-                    last_raid_end_check = now
-                    if self.raid_failed(ctx, raid_s["images"]):
-                        ctx.log("Raid loss screen detected during boss fight; handing off to retry handling.")
-                        result = "END"
-                        break
                 if now - self._auto_checked > raid_s.get("auto_attack", {}).get("check_every_sec", 10):
                     self.ensure_auto_attack(ctx, raid_s)
 

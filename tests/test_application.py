@@ -320,6 +320,79 @@ class TestRaidStageTransition(unittest.TestCase):
         results_screen_visible.assert_not_called()
         raid.raid_over.assert_not_called()
 
+    def test_terminal_boss_fight_accepts_zero_counter_after_spawn_wait(self):
+        raid = RaidMode()
+        zero = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = zero
+        raid.hud.enemies_zero.return_value = True
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        raid.settings = mock.Mock(return_value={
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "confirm"},
+            "images": {"retry": "retry"},
+        })
+        raid.raid_failed = mock.Mock(return_value=False)
+        raid._auto_checked = 0.0
+        raid.in_boss_fight = True
+        raid.boss_seen = False
+        raid.boss_dead = False
+        clock = [0.0]
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            find=mock.Mock(return_value=None),
+            sleep=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True,
+            log=mock.Mock(),
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "min_seconds": 0.1, "max_seconds": 60, "stall_seconds": 100,
+                "search_step_sec": 0.5, "search_pause_sec": 0, "max_search_steps": 1,
+                "boss_spawn_wait_sec": 0.1,
+            }, return_home=False)
+
+        self.assertEqual(result, "END")
+        self.assertTrue(raid.boss_dead)
+        ctx.log.assert_any_call("Boss counter stayed at 0 past spawn wait (0s)")
+
+    def test_retry_screen_prevents_zero_counter_spawn_wait_fallback(self):
+        raid = RaidMode()
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud.enemies_zero.return_value = True
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        raid.settings = mock.Mock(return_value={
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "confirm"},
+            "images": {"retry": "retry"},
+        })
+        raid.raid_failed = mock.Mock(return_value=True)
+        raid._auto_checked = 0.0
+        raid.in_boss_fight = True
+        raid.boss_seen = False
+        raid.boss_dead = False
+        clock = [0.0]
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            find=mock.Mock(return_value=None),
+            sleep=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True,
+            log=mock.Mock(),
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "min_seconds": 0.1, "max_seconds": 60, "stall_seconds": 100,
+                "search_step_sec": 0.5, "search_pause_sec": 0, "max_search_steps": 1,
+                "boss_spawn_wait_sec": 10,
+            }, return_home=False)
+
+        self.assertEqual(result, "END")
+        self.assertFalse(raid.boss_dead)
+        raid.raid_failed.assert_called_once()
+
     def test_retry_counts_as_failed_without_boss_confirmation_even_if_results_matches(self):
         raid = RaidMode()
         raid.raids = 0
