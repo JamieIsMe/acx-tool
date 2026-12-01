@@ -1258,25 +1258,27 @@ class TestHoming(unittest.TestCase):
             "n": 71, "matches": 109, "spread_x": 0.45, "spread_y": 0.23,
         }))
 
-    def test_weak_near_home_match_stops_without_blind_movement(self):
+    def test_weak_near_home_match_jumps_but_cannot_confirm_home(self):
         homing = core.Homing.__new__(core.Homing)
         homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 5}
         homing.cal = {"x_per_sec_D": 0.1, "y_per_sec_W": 0.1}
         homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
                                            log=mock.Mock())
-        homing.look = mock.Mock(return_value={
+        weak_near = {
             "x": -0.0016, "y": -0.0057, "s": 0.0112, "n": 22, "matches": 54,
             "spread_x": 0.50, "spread_y": 0.58,
-        })
+        }
+        far = {"x": 0.0, "y": -0.2, "s": 0.0, "n": 40, "spread_x": 0.2, "spread_y": 0.2}
+        close = {"x": 0.0, "y": 0.0, "s": 0.0, "n": 40, "spread_x": 0.2, "spread_y": 0.2}
+        homing.look = mock.Mock(side_effect=[weak_near, far, close, close])
         homing._hold = mock.Mock()
 
-        self.assertFalse(homing.go_home())
+        with mock.patch.object(core.pyautogui, "screenshot", return_value=mock.Mock()):
+            self.assertTrue(homing.go_home())
 
-        self.assertEqual(homing.look.call_count, 3)
-        homing._hold.assert_not_called()
-        homing.ctx.log.assert_any_call(
-            "WARNING: scenery matches are too weak near the estimated home position; stopping without moving."
-        )
+        self.assertEqual(homing.look.call_count, 4)
+        self.assertEqual(homing._hold.call_args_list[0], mock.call({"w": 0.3, "space": 0.3}))
+        self.assertEqual(homing._hold.call_args_list[1], mock.call({"w": 0.6}))
 
     def test_starting_out_of_view_still_jumps_to_find_scenery(self):
         homing = core.Homing.__new__(core.Homing)

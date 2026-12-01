@@ -924,7 +924,6 @@ class Homing:
         c = self.cfg
         stuck, prev, start, confirmations = 0, None, time.time(), 0
         forward_calibration_attempted = False
-        weak_near_readings = 0
         last_measure = None
         for move in range(1, c["max_moves"] + 1):
             if self.ctx.stopped:
@@ -938,27 +937,15 @@ class Homing:
             )
             if not self._reliable_measurement(m):
                 confirmations = 0
-                depth = m.get("y", 0.0) if "y_per_sec_W" in self.cal else m.get("s", 0.0)
-                rough_error = abs(m.get("x", 0.0)) / c["tolerance_x"] + abs(depth) / c["tolerance_s"]
-                no_matches = m.get("matches", m.get("n", 0)) == 0
-                if no_matches or rough_error > 8:
-                    weak_near_readings = 0
+                if prev is None or prev > 8:
                     self.ctx.log(
                         "Homing: scenery match is too weak or clustered; jumping forward with Space (W=0.30s)"
                     )
                     self._hold({"w": 0.3, "space": 0.3})
                 else:
-                    weak_near_readings += 1
-                    if weak_near_readings >= 3:
-                        self.ctx.log(
-                            "WARNING: scenery matches are too weak near the estimated home position; "
-                            "stopping without moving."
-                        )
-                        return False
-                    self.ctx.log("Homing: weak scenery match near the estimated home; retrying without moving")
+                    self.ctx.log("Homing: scenery briefly lost near home; retrying without jumping")
                 self.ctx.sleep(c["settle_sec"], exact=True)
                 continue
-            weak_near_readings = 0
             if "y_per_sec_W" not in self.cal and not forward_calibration_attempted:
                 forward_calibration_attempted = True
                 if self._calibrate_forward_y(m):
