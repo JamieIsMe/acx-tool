@@ -609,6 +609,19 @@ class TestHUD(unittest.TestCase):
 
 
 class TestContextClick(unittest.TestCase):
+    def test_nudge_uses_relative_windows_input_for_older_pydirectinput(self):
+        ctx = core.Context.__new__(core.Context)
+        input_mock = mock.Mock()
+        input_mock.moveRel.side_effect = TypeError
+
+        with mock.patch.object(core, "inp", input_mock), \
+                mock.patch("core.platform.system", return_value="Windows"), \
+                mock.patch("ctypes.windll", create=True) as windll:
+            ctx._nudge(0, 100)
+
+        input_mock.moveRel.assert_called_once_with(0, 100, relative=True)
+        windll.user32.mouse_event.assert_called_once_with(0x0001, 0, 100, 0, 0)
+
     def test_click_uses_pre_optimization_timing(self):
         ctx = core.Context({})
         sleeps = []

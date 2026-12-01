@@ -404,11 +404,9 @@ class Context:
         else:
             try:
                 inp.moveRel(dx, dy, relative=True)
-            except TypeError:
-                try:
-                    inp.moveRel(dx, dy, relative=True)
-                except TypeError:  # older pydirectinput without relative movement
-                    inp.moveRel(dx, dy)
+            except TypeError:  # older pydirectinput without relative movement
+                import ctypes
+                ctypes.windll.user32.mouse_event(0x0001, int(dx), int(dy), 0, 0)
 
     def click(self, x=None, y=None, method=0, hold_sec=0.1, roblox_movement=True):
         """Roblox-friendly click. method 0: glide in with real relative movement then click
