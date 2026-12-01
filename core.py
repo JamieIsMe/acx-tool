@@ -642,6 +642,7 @@ HOME_DEFAULTS = {
     "damping": 0.7,                # move this fraction of the estimated distance each time
     "min_points": 30,              # fewer matching points than this = can't see home
     "calibration_step_sec": 0.35,
+    "zoom_out_duration_sec": 1.0,
     "pan_view_distance_px": 2000,
     "pan_view_duration_sec": 0.2,
 }
@@ -762,7 +763,8 @@ class Homing:
 
         mouse = Controller()
         original_position = mouse.position
-        deadline = time.monotonic() + 1.0
+        zoom_out_duration = max(0.0, float(self.cfg["zoom_out_duration_sec"]))
+        deadline = time.monotonic() + zoom_out_duration
         while not self.ctx.stopped:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

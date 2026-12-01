@@ -698,8 +698,10 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
 
     def test_pan_view_controls_are_in_common_settings(self):
         home = core.shared_config()["raid"]["home"]
+        self.assertEqual(home["zoom_out_duration_sec"], 1.0)
         self.assertEqual(home["pan_view_distance_px"], 2000)
         self.assertEqual(home["pan_view_duration_sec"], 0.2)
+        self.assertIn(("raid", "home", "zoom_out_duration_sec"), main.COMMON_SETTINGS)
         self.assertIn(("raid", "home", "pan_view_distance_px"), main.COMMON_SETTINGS)
         self.assertIn(("raid", "home", "pan_view_duration_sec"), main.COMMON_SETTINGS)
 
@@ -1149,6 +1151,26 @@ class TestRaidHomeActions(unittest.TestCase):
         self.assertEqual(input_mock.PAUSE, 0.02)
         self.assertEqual(mouse.position_writes, [(320, 240)])
 
+    def test_homing_view_uses_configured_zoom_out_duration(self):
+        ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True), _nudge=mock.Mock())
+        homing = core.Homing.__new__(core.Homing)
+        homing.ctx = ctx
+        homing.cfg = {
+            **core.HOME_DEFAULTS,
+            "zoom_out_duration_sec": 0.2,
+        }
+        mouse = mock.Mock(position=(320, 240))
+        input_mock = mock.Mock(PAUSE=0.02)
+        clock = iter((0.0, 0.1, 0.2))
+
+        with mock.patch("pynput.mouse.Controller", return_value=mouse), \
+                mock.patch("core.time.monotonic", side_effect=lambda: next(clock)), \
+                mock.patch("core.inp", input_mock):
+            self.assertTrue(homing.prepare_view())
+
+        self.assertEqual(mouse.scroll.call_args_list, [mock.call(0, -1)])
+        self.assertEqual(ctx.sleep.call_args_list[0], mock.call(0.1, exact=True))
+
     def test_homing_view_ceil_divides_distance_into_fixed_100_pixel_moves(self):
         ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True), _nudge=mock.Mock())
         homing = core.Homing.__new__(core.Homing)
@@ -1240,6 +1262,14 @@ class TestRaidHomeActions(unittest.TestCase):
                 mock.call("Marines"),
                 mock.call("Marines", boss=True),
             ])
+            self.assertEqual(homing_class.return_value.method_calls, [
+                mock.call.prepare_view(),
+                mock.call.capture("Marines"),
+                mock.call.go_home(),
+                mock.call.prepare_view(),
+                mock.call.capture("Marines", boss=True),
+                mock.call.go_home(),
+            ])
             route = json.loads((root / "Marines" / "Marines.json").read_text(encoding="utf-8"))
             self.assertEqual(sum(event[1] == "stage" for event in route["events"]), 3)
             self.assertEqual(sum(event[1] == "fight" for event in route["events"]), 1)
@@ -1306,7 +1336,11 @@ class TestRaidHomeActions(unittest.TestCase):
 
             wait_for_stage.assert_called_once()
             self.assertEqual(play_stage.call_count, 2)
+            self.assertEqual(homing_class.return_value.prepare_view.call_count, 3)
             ctx.log.assert_any_call("Card menu detected; taking over card selection and advancing to Stage 2.")
+            ctx.log.assert_any_call(
+                "Boss stage loaded. Walk to the desired boss home spot and press F6 to capture it."
+            )
 
     def test_recording_logs_when_counter_returns_to_zero_after_fight_stop(self):
         class FakeListener:

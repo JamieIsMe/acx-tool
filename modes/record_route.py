@@ -4,8 +4,8 @@ Raids spawn you at random spots, so routes start from a "home" spot you choose. 
 press Start: the tool saves a picture of the view (routes/<Map>/<Map>_home.png) and takes a few short steps
 to learn how the view moves (routes/<Map>/<Map>_home.json). With reuse_first_stage enabled, you record
 Stage 1 and the boss; the tool advances through Stages 2 and 3, homing and replaying Stage 1's inputs.
-At the boss, the first F6 captures a separate boss home; record the boss route after that and press F6
-again to save. With reuse_first_stage disabled, you play every stage yourself and the tool homes between them.
+At the boss, walk to your desired home spot and press F6 to capture it; record the boss route after that
+and press F6 again to save. With reuse_first_stage disabled, you play every stage yourself and the tool homes between them.
 Keep your hands off the keyboard during homing and automatic playback.
 
 Controls while recording:
@@ -16,7 +16,7 @@ Controls while recording:
   F7               -> "next stage" marker. Usually NOT needed: when the recorder sees the
                       Next Stage button, it adds this marker automatically at your next move.
   F8 / Stop        -> finish and save to profiles/<name>/routes/<Option>/<Option>.json
-  First boss F6    -> capture and calibrate the boss home
+  First boss F6    -> zoom out, pan, and capture/calibrate the boss home
   Final boss F6    -> save the route
 """
 
@@ -117,16 +117,6 @@ class RecordRouteMode(Mode):
                 ctx.log("Cannot confirm auto-attack is on after homing.")
             return home_ok and attack_on
 
-        def prepare_boss_view():
-            ctx.log("Preparing camera view for the boss stage.")
-            if not raid.ensure_auto_attack(ctx, raid_cfg, enabled=False):
-                ctx.log("Cannot confirm auto-attack is off; skipping boss camera setup.")
-                return False
-            ok = homing.prepare_view()
-            if not ok and not ctx.stopped and not raid.ensure_auto_attack(ctx, raid_cfg):
-                ctx.log("Cannot confirm auto-attack is on after camera setup failed.")
-            return ok
-
         def stage_menu_visible():
             return bool(
                 (card_title_img and ctx.locate_box(card_title_img))
@@ -150,14 +140,7 @@ class RecordRouteMode(Mode):
                     return False
                 add_stage_marker(force=True)
 
-            st["auto"] = True
-            try:
-                if not prepare_boss_view():
-                    ctx.log("WARNING: camera setup failed for the boss stage; handing control back to you.")
-                    return False
-            finally:
-                st["auto"] = False
-            ctx.log("Boss stage loaded. Stay at the desired boss home spot and press F6 to capture it.")
+            ctx.log("Boss stage loaded. Walk to the desired boss home spot and press F6 to capture it.")
             return True
 
         def on_press(key):
@@ -184,6 +167,9 @@ class RecordRouteMode(Mode):
                     try:
                         if not raid.ensure_auto_attack(ctx, raid_cfg, enabled=False):
                             ctx.log("Cannot confirm auto-attack is off; boss home was not captured.")
+                            return
+                        if not homing.prepare_view():
+                            ctx.log("Boss camera setup failed. Press F6 to retry.")
                             return
                         if not homing.capture(map_name, boss=True):
                             ctx.log("Boss home capture failed. Move to a clearer spot and press F6 to retry.")
@@ -261,12 +247,13 @@ class RecordRouteMode(Mode):
             return
         if reuse_first_stage:
             ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Record Stage 1 with F6 "
-                    "checkpoints; Stages 2 and 3 will replay automatically. At the boss, press F6 to capture "
-                    "its home, then record the boss route and press F6 again to save.")
+                    "checkpoints; Stages 2 and 3 will replay automatically. At the boss, walk to the desired "
+                    "home spot and press F6 to zoom out, pan, and capture it; then record the boss route and "
+                    "press F6 again to save.")
         else:
             ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Record every stage; "
-                    "F6 at each checkpoint. At the boss, first capture its home with F6, then record the route "
-                    "and press F6 again to save.")
+                    "F6 at each checkpoint. At the boss, walk to the desired home spot and press F6 to zoom "
+                    "out, pan, and capture it; then record the route and press F6 again to save.")
         if not hud_ok:
             ctx.log("WARNING: HUD not found, so stage loads can't be detected for homing.")
 
@@ -325,19 +312,16 @@ class RecordRouteMode(Mode):
             add_stage_marker()
             stage_count = sum(e[1] == "stage" for e in events)
             stage_number = stage_count + 1
+            if stage_count >= stages_per_raid:
+                ctx.log("Boss stage loaded. Walk to the desired boss home spot and press F6 to capture it.")
+                continue
             ctx.sleep(1.5, exact=True)  # let spawn and camera settle
             st["auto"] = True
             try:
-                ok = (prepare_boss_view() if stage_count >= stages_per_raid
-                      else prepare_and_home(stage_number))
+                ok = prepare_and_home(stage_number)
             finally:
                 st["auto"] = False
-            if stage_count >= stages_per_raid:
-                if ok:
-                    ctx.log("Boss stage ready. Stay at the desired home spot and press F6 to capture it.")
-                else:
-                    ctx.log("WARNING: boss camera setup failed. You can take over manually.")
-            elif ok:
+            if ok:
                 ctx.log("Go!")
             else:
                 ctx.log("WARNING: homing did not converge. You can take over manually.")
