@@ -8,5 +8,11 @@
     ],
     "location_mode": "fixed"
   },
-  "start_delay": 3
+  "start_delay": 3,
+  "raid": {
+    "fight": {
+      "max_seconds": 30,
+      "stall_seconds": 8
+    }
+  }
 }
