@@ -1021,6 +1021,7 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
     def test_description_window_hides_when_hover_ends(self):
         app = main.App.__new__(main.App)
         app.root = mock.Mock()
+        app.root.attributes.return_value = True
         app.setting_descriptions = {"start_delay": "Wait before starting."}
         window, label = mock.Mock(), mock.Mock()
         event = types.SimpleNamespace(x_root=100, y_root=200)
@@ -1032,6 +1033,8 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
         window.geometry.assert_called_once_with("+112+218")
         window.deiconify.assert_called_once()
         self.assertEqual(window.withdraw.call_count, 2)
+        window.transient.assert_called_once_with(app.root)
+        window.attributes.assert_called_once_with("-topmost", True)
 
     def test_auto_clicker_controls_are_only_hidden_by_default(self):
         paths = {

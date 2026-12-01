@@ -510,8 +510,8 @@ class App:
     def _build_settings(self, msg="", colour=None):
         self._hide_setting_description()
         try:
-            with open(ROOT / "shared" / "config_descriptions.json", encoding="utf-8") as f:
-                self.setting_descriptions = json.load(f)
+            with open(ROOT / "shared" / "config_descriptions.json", encoding="utf-8") as descriptions_file:
+                self.setting_descriptions = json.load(descriptions_file)
         except (OSError, json.JSONDecodeError) as exc:
             self.setting_descriptions = {}
             self.log(f"Couldn't load settings descriptions: {exc}", tag="warn")
@@ -653,6 +653,7 @@ class App:
         if window is None:
             window = tk.Toplevel(self.root)
             window.withdraw()
+            window.transient(self.root)
             window.overrideredirect(True)
             window.configure(bg=C["field"])
             self.setting_description_label = tk.Label(
@@ -662,6 +663,7 @@ class App:
             self.setting_description_label.pack()
             self.setting_description_window = window
         self.setting_description_label.config(text=description)
+        window.attributes("-topmost", self.root.attributes("-topmost"))
         window.geometry(f"+{event.x_root + 12}+{event.y_root + 18}")
         window.deiconify()
         window.lift()
