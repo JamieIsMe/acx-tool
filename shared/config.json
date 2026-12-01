@@ -3,7 +3,13 @@
   "human_jitter": 0.25,
   "log_file": "helper_log.txt",
   "stop_hotkey": "f8",
+  "always_on_top": true,
   "afk": {
+    "rate_unit": "cps",
+    "rate_value": 1,
+    "location_mode": "cursor",
+    "location": null,
+    "show_location": false,
     "interval_min_sec": 60,
     "interval_max_sec": 300,
     "click_position": "current",
@@ -23,13 +29,13 @@
     "combat_timeout_sec": 30,
     "clear_wait_sec": 6,
     "after_kill_delay_sec": 0.5,
-    "post_click_wait_sec": 4,
+    "post_click_wait_sec": 3,
     "enemy_check": true,
     "enemy_image": "attack_icons/attack.png",
     "enemy_search_radius": 200,
-    "enemy_min_score": 0.7,
-    "respawn_wait_sec": 30,
-    "hover_settle_sec": 0.3
+    "enemy_min_score": 0.65,
+    "respawn_wait_sec": 1,
+    "hover_settle_sec": 0.1
   },
   "raid": {
     "maps": {

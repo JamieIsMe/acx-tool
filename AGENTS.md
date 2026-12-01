@@ -12,132 +12,13 @@ Prioritise correctness, reliability, maintainability, and preserving existing us
 
 ## 1. Git Workflow — Important
 
-There are two primary branches:
-
-- **`main`**: The stable branch. Contains completed changes.
-- **`peter-dev`**: The permanent development branch. All development work happens here.
-
-### Core rules
-
-1. Always develop on `peter-dev`.
-2. Never create feature branches for individual tasks.
-3. Never make development changes directly on `main`.
-4. Make each logically separate change its own Git commit on `peter-dev`.
-5. Once a change is complete and tested, cherry-pick its commit onto `main`.
-6. Push the updated `main` to `origin` so the completed change is available on GitHub.
-7. Return to `peter-dev` after updating `main`.
-
-The intended workflow is:
-
-```text
-peter-dev
-   |
-   |-- Implement change A
-   |-- Commit A
-   |
-   |-- Implement change B
-   |-- Commit B
-   |
-   |-- Implement change C
-   |-- Commit C
-   |
-   v
-main
-   |
-   |-- Cherry-pick commit A
-   |-- Push main
-   |
-   |-- Cherry-pick commit B
-   |-- Push main
-   |
-   |-- Cherry-pick commit C
-   |-- Push main
-   |
-   v
-peter-dev (continue development)
-```
-
-### Before starting work
-
-- Check the current branch and working tree.
-- Confirm that you are on `peter-dev`.
-- Fetch the latest remote changes when appropriate.
-- Check whether `main` has received changes from other contributors.
-- Never overwrite, discard, or silently incorporate someone else's work.
-
-If the current branch is not `peter-dev`, investigate the Git state before switching branches. Do not risk losing uncommitted changes.
-
-### Committing changes
-
-- Use clear, descriptive commit messages.
-- Make one commit per logically independent change.
-- Avoid combining unrelated fixes into a single commit.
-- Do not create empty commits.
-- Do not commit generated files, temporary files, debug output, or personal configuration unless explicitly required.
-- Review `git diff` before committing.
-
-Example commit messages:
-
-```text
-Fix route recording timestamps
-Prevent raid auto-attack crash when image is missing
-Add validation for raid stage count
-Improve configuration error handling
-```
-
-### Cherry-picking onto main
-
-When a change is ready:
-
-1. Record the commit hash on `peter-dev`.
-2. Confirm the working tree is clean.
-3. Switch to `main`.
-4. Fetch and fast-forward `main` from `origin` where possible.
-5. Cherry-pick the specific completed commit using `git cherry-pick -x`.
-6. Run appropriate checks on `main`.
-7. Push `main` to `origin`.
-8. Return to `peter-dev`.
-
-Example:
-
-```bash
-git switch main
-git pull --ff-only origin main
-git cherry-pick -x <commit-hash>
-git push origin main
-git switch peter-dev
-```
-
-Cherry-pick commits in dependency order. If a change depends on another development commit, ensure the prerequisite is also on `main` first.
-
-**Important:**
-
-- Only cherry-pick commits that are ready, tested, and intended for release.
-- Do not cherry-pick every commit on `peter-dev` automatically.
-- Do not cherry-pick a commit that is already present in `main`.
-- Never use force-push.
-- Never reset or rewrite shared branch history.
-- If a cherry-pick conflicts, stop and resolve it carefully. Do not blindly choose one side.
-- If a change cannot safely be cherry-picked independently, explain the dependency and handle the related commits in the correct order.
-- If pushing fails because `main` has advanced, fetch and inspect the new changes before proceeding. Never force-push.
-
-### User data and uncommitted changes
-
-Never discard user changes to make Git operations easier.
-
-Before switching branches, cherry-picking, or performing other operations that could affect the working tree:
-
-- Check `git status`.
-- Preserve all uncommitted work.
-- Do not use `git reset --hard`, `git clean -fd`, or similar destructive commands without explicit permission.
-
-### GitHub
-
-- Do not create pull requests. This project uses direct cherry-picks to `main`.
-- Do not create additional development branches.
-- Do not merge pull requests.
-- Do not modify GitHub settings, repository permissions, or branch protection.
-- Keep commits attributable and easy to review in Git history.
+- Do development work on `peter-dev`; do not create per-task branches.
+- Never switch to `main`, ask the user to switch to `main`, or push to `main`.
+- Do not commit or push unless the user explicitly asks.
+- Do not create pull requests, merge pull requests, or modify GitHub settings.
+- Before editing, inspect the current branch and working tree. If not on `peter-dev`, stop and explain the situation rather than switching branches.
+- Preserve existing user changes. Never use destructive Git commands such as `git reset --hard` or `git clean -fd`.
+- Review the relevant diff and tests before reporting completion. Keep unrelated changes out of the task.
 
 ---
 
@@ -153,11 +34,9 @@ For each task:
 4. Make the change on `peter-dev`.
 5. Test the change and check for regressions.
 6. Review the final diff.
-7. Commit the completed logical change.
-8. Cherry-pick it onto `main` and push, following the Git workflow above.
-9. Return to `peter-dev` and report what was done.
+7. Report the result and validation concisely. Only commit or push if the user explicitly requests it.
 
-If a task is too large to complete safely in one go, break it into logical commits. Do not leave half-finished or broken changes on `main`.
+If a task is too large to complete safely in one go, break it into logical steps and leave the working branch in a usable state.
 
 ### Scope control
 
@@ -203,7 +82,7 @@ If a task is too large to complete safely in one go, break it into logical commi
 
 - `modes/afk.py`
 
-  - Prevents Roblox idle kicks.
+  - Implements the configurable Auto-clicker.
 
 - `modes/mob_farm.py`
 
@@ -249,6 +128,7 @@ Rules:
 - Do not regenerate calibration data unless explicitly requested.
 - Do not remove files merely because they appear unused.
 - Do not include personal recordings or local configuration in commits unless they are intentionally part of the change.
+- Put new default settings in `shared/config.json` only. Profile config files should contain only intentional values that differ from Shared; do not copy shared defaults into profiles.
 
 If a change requires modifying a data format, explain the migration and preserve compatibility where practical.
 
@@ -338,10 +218,9 @@ When working on a task:
 - Provide concise progress updates for longer tasks.
 - Report which files were changed.
 - Explain what was tested and whether it passed.
-- Give the development commit hash and the corresponding cherry-picked commit hash when applicable.
-- Confirm whether the changes were successfully pushed to `origin/main`.
-
-Do not claim a commit, cherry-pick, or push succeeded unless the command completed successfully.
+- Mention commits or pushes only when the user explicitly requested them.
+- Keep the final response concise and focused on the outcome and relevant validation.
+- Do not routinely repeat that changes are uncommitted or that nothing was pushed; mention Git status only when it affects the task or the user asks.
 
 The user has limited Git experience. Explain Git issues in straightforward language and avoid unnecessary Git terminology.
 
@@ -356,10 +235,7 @@ Before considering a task complete:
 - [ ] User data and existing configuration were preserved.
 - [ ] Relevant tests/checks were run.
 - [ ] The final diff was reviewed.
-- [ ] Each logical change has its own commit.
-- [ ] Only completed changes were cherry-picked onto `main`.
-- [ ] `main` was pushed successfully to `origin`.
-- [ ] The working branch was returned to `peter-dev`.
-- [ ] The final response accurately reports what was changed, tested, committed, and pushed.
+- [ ] No commit, branch switch, or push was made unless explicitly requested.
+- [ ] The final response accurately reports what was changed and tested.
 
-**The most important rule: develop on `peter-dev`, keep changes in individual commits, and cherry-pick completed commits onto `main`. Never develop directly on `main`.**
+**The most important rule: develop on `peter-dev`; never switch to or push to `main`. Do not commit or push unless the user explicitly asks.**

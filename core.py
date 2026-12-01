@@ -3,6 +3,7 @@
 import json
 import platform
 import random
+import re
 import threading
 import time
 from pathlib import Path
@@ -85,6 +86,108 @@ def set_profile(name):
     except Exception:
         pass
     return _profile
+
+
+def window_geometry():
+    """Return this computer's saved Tk window geometry, if available."""
+    geometry = _read_local().get("window_geometry")
+    return geometry if isinstance(geometry, str) else None
+
+
+def window_state():
+    """Return the saved normal or maximized window state."""
+    state = _read_local().get("window_state")
+    return state if state in ("normal", "zoomed") else "normal"
+
+
+def window_bounds():
+    """Return saved absolute window bounds (left, top, width, height), if available."""
+    bounds = _read_local().get("window_bounds")
+    if (isinstance(bounds, list) and len(bounds) == 4
+            and all(type(value) is int for value in bounds)):
+        return tuple(bounds)
+    return None
+
+
+def window_bounds_fits_screen(bounds, screen, min_width=520, min_height=440):
+    """Check that saved absolute bounds fit fully within the current virtual screen."""
+    left, top, width, height = bounds
+    screen_left, screen_top, screen_width, screen_height = screen
+    frame_margin = 16  # GetWindowRect includes invisible Windows resize borders.
+    return (
+        width >= min_width
+        and height >= min_height
+        and left >= screen_left - frame_margin
+        and top >= screen_top - frame_margin
+        and left + width <= screen_left + screen_width + frame_margin
+        and top + height <= screen_top + screen_height + frame_margin
+    )
+
+
+def window_size_fits_screen(size, screen_size, min_width=520, min_height=440):
+    """Check that saved window dimensions fit on the default display."""
+    width, height = size
+    screen_width, screen_height = screen_size
+    return min_width <= width <= screen_width and min_height <= height <= screen_height
+
+
+def _rect_from_window_geometry(geometry, screen):
+    match = re.fullmatch(r"(\d+)x(\d+)([+-])([+-]?\d+)([+-])([+-]?\d+)", geometry or "")
+    if not match:
+        return None
+    width, height = map(int, match.groups()[:2])
+    x_sign, x_value, y_sign, y_value = match.groups()[2:]
+    screen_left, screen_top, screen_width, screen_height = screen
+    x_value, y_value = int(x_value), int(y_value)
+    left = x_value if x_sign == "+" else screen_left + screen_width - width - x_value
+    top = y_value if y_sign == "+" else screen_top + screen_height - height - y_value
+    return left, top, width, height
+
+
+def window_geometry_fits_screen(geometry, bounds, min_width=520, min_height=440):
+    """Check that saved window geometry fits fully within the current virtual screen."""
+    rect = _rect_from_window_geometry(geometry, bounds)
+    if rect is None:
+        return False
+    return window_bounds_fits_screen(rect, bounds, min_width, min_height)
+
+
+def window_geometry_for_restore(geometry, screen):
+    """Translate saved absolute coordinates into Tk's signed-offset geometry syntax."""
+    rect = _rect_from_window_geometry(geometry, screen)
+    if rect is None:
+        return None
+    left, top, width, height = rect
+    screen_left, screen_top, screen_width, screen_height = screen
+    right, bottom = screen_left + screen_width, screen_top + screen_height
+    x = f"+{left}" if left >= 0 else f"-{right - left - width}"
+    y = f"+{top}" if top >= 0 else f"-{bottom - top - height}"
+    return f"{width}x{height}{x}{y}"
+
+
+def window_geometry_size(geometry):
+    """Return saved geometry dimensions even when its position is off-screen."""
+    match = re.match(r"(\d+)x(\d+)", geometry or "")
+    return tuple(map(int, match.groups())) if match else None
+
+
+def save_window_geometry(geometry, state="normal", bounds=None):
+    """Save window geometry in local.json without discarding other local preferences."""
+    if state not in ("normal", "zoomed"):
+        raise ValueError("Window state must be normal or zoomed")
+    if bounds is not None and (len(bounds) != 4 or any(type(value) is not int for value in bounds)):
+        raise ValueError("Window bounds must be four integer values")
+    if LOCAL_PATH.is_file():
+        local = json.loads(LOCAL_PATH.read_text(encoding="utf-8"))
+        if not isinstance(local, dict):
+            raise ValueError("local.json must contain a JSON object")
+    else:
+        local = {}
+    local["window_geometry"] = geometry
+    local["window_state"] = state
+    if bounds is not None:
+        local["window_bounds"] = list(bounds)
+    LOCAL_PATH.write_text(json.dumps(local, indent=1), encoding="utf-8")
 
 
 def create_profile(name):
@@ -283,33 +386,39 @@ class Context:
         """A *real* relative mouse movement. Roblox only notices hover from relative movement;
         pydirectinput's moveRel is absolute unless relative=True."""
         if inp is pyautogui:
-            pyautogui.moveRel(dx, dy)
+            try:
+                pyautogui.moveRel(dx, dy)
+            except TypeError:
+                pyautogui.moveRel(dx, dy)
         else:
             try:
                 inp.moveRel(dx, dy, relative=True)
-            except TypeError:  # older pydirectinput without the relative option
-                inp.moveRel(dx, dy)
+            except TypeError:
+                try:
+                    inp.moveRel(dx, dy, relative=True)
+                except TypeError:  # older pydirectinput without relative movement
+                    inp.moveRel(dx, dy)
 
-    def click(self, x=None, y=None, method=0):
+    def click(self, x=None, y=None, method=0, hold_sec=0.1, roblox_movement=True):
         """Roblox-friendly click. method 0: glide in with real relative movement then click
         (pydirectinput). method 1: same idea through pyautogui's different Windows API.
-        Callers that verify clicks alternate the method on retries."""
+        Set roblox_movement=False to move directly to the target before clicking."""
         use = inp if method % 2 == 0 else pyautogui
         if x is not None:
-            use.moveTo(x - 24, y)
-            self.sleep(0.05, exact=True)
-            for _ in range(4):  # glide the last bit so the button sees the cursor arrive
-                if method % 2 == 0:
-                    self._nudge(6, 0)
-                else:
-                    pyautogui.moveRel(6, 0)
-                self.sleep(0.02, exact=True)
-            use.moveTo(x, y)
-            self._nudge(1, 1)
-            self._nudge(-1, -1)
-            self.sleep(0.2, exact=True)
+            if roblox_movement:
+                use.moveTo(x - 24, y)
+                for _ in range(4):  # glide the last bit so the button sees the cursor arrive
+                    if method % 2 == 0:
+                        self._nudge(6, 0)
+                    else:
+                        pyautogui.moveRel(6, 0)
+                use.moveTo(x, y)
+                self._nudge(1, 1)
+                self._nudge(-1, -1)
+            else:
+                use.moveTo(x, y)
         use.mouseDown()
-        self.sleep(0.1, exact=True)
+        self.sleep(hold_sec, exact=True)
         use.mouseUp()
 
     def press(self, key):
@@ -351,14 +460,18 @@ class Context:
             pt = None
         return (int(pt.x / SCALE), int(pt.y / SCALE)) if pt else None
 
-    def locate_box(self, image_name, confidence=None):
+    def locate_box(self, image_name, confidence=None, region=None):
         """Return (x, y, w, h) of an image on screen in click coordinates, or None."""
         path = data_path("images", image_name)
         if not image_name or not path.is_file():
             return None
         try:
+            options = {}
+            if region is not None:
+                options["region"] = tuple(int(value * SCALE) for value in region)
             b = pyautogui.locateOnScreen(
-                str(path), confidence=confidence or self.config.get("match_confidence", 0.8), grayscale=True
+                str(path), confidence=confidence or self.config.get("match_confidence", 0.8),
+                grayscale=True, **options
             )
         except Exception:
             b = None
@@ -518,13 +631,20 @@ _WORK_W = 960
 
 
 def home_paths(route_name, saving=False):
-    """A route's home files sit beside its JSON in the profile or shared route folder."""
+    """Resolve a route's home files, allowing a profile home override for shared routes."""
+    name = Path(route_name).stem
     if saving:
-        d = save_dir("routes") / route_name
-        d.mkdir(parents=True, exist_ok=True)
+        d = save_dir("routes") / name
     else:
-        d = route_path(route_name).parent
-    return d / f"{route_name}_home.png", d / f"{route_name}_home.json"
+        profile = profile_dir()
+        profile_home = profile / "routes" / name if profile is not None else None
+        if profile_home is not None and all(
+            (profile_home / f"{name}_home.{extension}").is_file() for extension in ("png", "json")
+        ):
+            d = profile_home
+        else:
+            d = route_path(name).parent
+    return d / f"{name}_home.png", d / f"{name}_home.json"
 
 
 def _scenery_mask(shape):

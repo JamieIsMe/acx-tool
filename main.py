@@ -4,34 +4,62 @@ Run:  python main.py
 Stop: Stop button or the hotkey (F8 by default).
 """
 
+import ctypes
+from ctypes import wintypes
 import json
+import math
 import queue
 import re
+import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import simpledialog, ttk
 
-from pynput import keyboard
+from pynput import keyboard, mouse
 
 from core import (ROOT, Context, active_profile, create_profile, list_profiles, load_config,
-                  route_names,
-                  overridden_paths, save_config, save_dir, set_profile)
+                  route_names, overridden_paths, save_config, save_dir, save_window_geometry,
+                  set_profile, window_bounds, window_bounds_fits_screen, window_geometry,
+                  window_geometry_fits_screen, window_geometry_for_restore, window_geometry_size,
+                  window_size_fits_screen, window_state)
 from modes import MODES
+from modes.afk import normalize_click_rate
 from modes.mob_farm import TARGETED, TIMED, click_points, farm_names
 from onboarding import ImageGuide
 from overlay import ClickOverlay
 
 START_DELAY = 5  # seconds to click into Roblox after pressing Start
 NO_PROFILE = "Shared"  # profile dropdown entry for "no profile": shared files only
+DEFAULT_WINDOW_GEOMETRY = "600x550"
 
 # Settings shown in the Settings tab unless "Show all" is ticked (values a profile changes always show).
 # Image file names are left to the Images tab; the rest is fine-tuning most people never need.
 COMMON_SETTINGS = {
-    ("stop_hotkey",), ("match_confidence",),
-    ("afk", "interval_min_sec"), ("afk", "interval_max_sec"), ("afk", "extra_key"),
+    ("stop_hotkey",), ("match_confidence",), ("always_on_top",),
+    ("afk", "rate_unit"), ("afk", "rate_value"), ("afk", "location_mode"),
+    ("afk", "location"), ("afk", "show_location"), ("afk", "extra_key"),
     ("raid", "reuse_first_stage"), ("raid", "auto_attack", "key"),
     ("raid", "fight", "max_seconds"), ("raid", "fight", "stall_seconds"), ("raid", "fight", "boss_spawn_wait_sec"),
+}
+KEYBIND_SETTINGS = {
+    ("stop_hotkey",), ("afk", "extra_key"), ("raid", "auto_attack", "key"),
+}
+KEYSYM_ALIASES = {
+    "return": "enter", "kp_enter": "enter", "escape": "esc",
+    "backspace": "backspace", "prior": "pgup", "next": "pgdn",
+    "control_l": "ctrl", "control_r": "ctrl",
+    "shift_l": "shift", "shift_r": "shift",
+    "alt_l": "alt", "alt_r": "alt",
+    "minus": "-", "equal": "=", "bracketleft": "[", "bracketright": "]",
+    "backslash": "\\", "semicolon": ";", "apostrophe": "'",
+    "comma": ",", "period": ".", "slash": "/", "grave": "`",
+    "exclam": "1", "at": "2", "numbersign": "3", "dollar": "4",
+    "percent": "5", "asciicircum": "6", "ampersand": "7", "asterisk": "8",
+    "parenleft": "9", "parenright": "0", "underscore": "-", "plus": "=",
+    "braceleft": "[", "braceright": "]", "bar": "\\", "colon": ";",
+    "quotedbl": "'", "less": ",", "greater": ".", "question": "/",
+    "asciitilde": "`",
 }
 
 # ---- look ---------------------------------------------------------------------
@@ -59,6 +87,89 @@ def f(size, weight="normal"):
     return (FONT, size, weight)
 
 
+def _virtual_screen_bounds(root):
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        return tuple(user32.GetSystemMetrics(index) for index in (76, 77, 78, 79))
+    return (root.winfo_vrootx(), root.winfo_vrooty(),
+            root.winfo_vrootwidth(), root.winfo_vrootheight())
+
+
+def _window_handle(root):
+    return int(str(root.frame()), 0)
+
+
+def _current_window_bounds(root):
+    root.update_idletasks()
+    if sys.platform == "win32":
+        rect = wintypes.RECT()
+        if not ctypes.windll.user32.GetWindowRect(_window_handle(root), ctypes.byref(rect)):
+            raise ctypes.WinError()
+        return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+    return (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
+
+
+def _apply_window_bounds(root, bounds, screen):
+    left, top, width, height = bounds
+    root.update_idletasks()
+    if sys.platform == "win32":
+        flags = 0x0004 | 0x0010  # SWP_NOZORDER | SWP_NOACTIVATE
+        if not ctypes.windll.user32.SetWindowPos(
+                _window_handle(root), 0, left, top, width, height, flags):
+            raise ctypes.WinError()
+    else:
+        geometry = window_geometry_for_restore(f"{width}x{height}+{left}+{top}", screen)
+        if geometry is None:
+            raise ValueError("Saved window bounds could not be converted to Tk geometry")
+        root.geometry(geometry)
+
+
+def _default_screen_size(root):
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    return root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+def _use_default_position(root, saved_size=None):
+    screen_size = _default_screen_size(root)
+    if not saved_size or not window_size_fits_screen(saved_size, screen_size):
+        saved_size = tuple(map(int, DEFAULT_WINDOW_GEOMETRY.split("x")))
+    root.state("normal")
+    root.geometry(f"{saved_size[0]}x{saved_size[1]}")
+
+
+def _restore_saved_window(root):
+    screen = _virtual_screen_bounds(root)
+    saved_bounds = window_bounds()
+    saved_geometry = window_geometry()
+    try:
+        if saved_bounds is not None:
+            if not window_bounds_fits_screen(saved_bounds, screen):
+                _use_default_position(root, saved_bounds[2:])
+                print("[warn] Saved window position does not fit the current screens; using a default position.")
+                return
+            _apply_window_bounds(root, saved_bounds, screen)
+        else:
+            if not saved_geometry:
+                return
+            if not window_geometry_fits_screen(saved_geometry, screen):
+                _use_default_position(root, window_geometry_size(saved_geometry))
+                print("[warn] Saved window position does not fit the current screens; using a default position.")
+                return
+            geometry = window_geometry_for_restore(saved_geometry, screen)
+            if geometry is None:
+                return
+            root.geometry(geometry)
+
+        if window_state() == "zoomed":
+            root.state("zoomed")
+    except (OSError, tk.TclError, ValueError) as exc:
+        saved_size = saved_bounds[2:] if saved_bounds is not None else window_geometry_size(saved_geometry)
+        _use_default_position(root, saved_size)
+        print(f"[warn] Could not restore window state; using default: {exc}")
+
+
 class FlatButton(tk.Label):
     """A flat, coloured button with hover and disabled states (tk.Button can't be styled well on Windows)."""
 
@@ -82,30 +193,53 @@ class App:
         self.ctx = None
         self.worker = None
         self.logq = queue.Queue()
-        self.events = queue.Queue()  # thread-safe requests from the hotkey listener
+        self.events = queue.Queue()  # thread-safe requests from global input listeners
         self.modes = sorted(MODES.values(), key=lambda m: (m.order, m.name))
         if not self.modes:
             raise RuntimeError("No modes found - the modes folder is missing from this build.")
-        self.current = self.modes[0]
+        self.raid_mode = MODES["Raid"]
+        self.record_route_mode = MODES["Record Route"]
+        self.tab_modes = [mode for mode in self.modes if mode is not self.record_route_mode]
+        self.current = self.tab_modes[0]
+        self.raid_action = "play"
         self.option_values = {}  # remembered option per mode while the app is open
         self.action_values = {}  # remembered Play/Record choice per mode
         self.farm_type = TARGETED
         self.countdown_until = None
         self.overlay = ClickOverlay(root)
+        self.location_listener = None
+        self.autoclicker_rate_var = None
+        self.autoclicker_unit_var = None
+        self._last_autoclicker_rate_unit = None
+        self.autoclicker_target_var = None
+        self.autoclicker_show_var = None
+        self.autoclicker_position = None
+        self.autoclicker_save_btn = None
+        self.autoclicker_saved_state = None
+        self.autoclicker_location_label = None
+        self.autoclicker_pick_btn = None
+        self.autoclicker_show_widget = None
+        self.autoclicker_message = None
         self.clicks_btn = None
+        self.raid_action_btns = {}
         self.settings_open = False  # a page tab (Settings / Images) is showing instead of a mode
         self.page = None  # "settings" | "images" while settings_open
         self.settings_canvas = None
         self.settings_fields = []
+        self.key_capture_widget = None
+        self.key_capture_var = None
+        self.settings_save_btn = None
+        self.settings_saved_state = None
         self.settings_show_all = False
         self.image_step = 0  # Images tab: the step being shown
         self.busy_capturing = False  # Images tab: a capture or test countdown is running
 
         root.title("ACX Tool")
         root.configure(bg=C["bg"])
-        root.geometry("600x550")
+        root.geometry(DEFAULT_WINDOW_GEOMETRY)
         root.minsize(520, 440)
-        root.attributes("-topmost", True)
+        root.attributes("-topmost", bool(load_config().get("always_on_top", True)))
+        root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._style()
 
         self._header()
@@ -121,6 +255,7 @@ class App:
         hotkey = load_config().get("stop_hotkey", "f8")
         keyboard.GlobalHotKeys({f"<{hotkey}>": lambda: self.events.put("stop")}).start()
         self.root.after(100, self.tick)
+        _restore_saved_window(root)
 
     # ---- styling for the few ttk widgets we use -----------------------------------
     def _style(self):
@@ -195,7 +330,7 @@ class App:
         bar = tk.Frame(self.root, bg=C["bg"])
         bar.pack(fill="x", padx=18)
         self.tab_widgets = {}
-        for mode in self.modes:
+        for mode in self.tab_modes:
             wrap = tk.Frame(bar, bg=C["bg"])
             wrap.pack(side="left", padx=(0, 6))
             lbl = tk.Label(wrap, text=mode.name, bg=C["bg"], fg=C["muted"], font=f(11, "bold"),
@@ -225,6 +360,7 @@ class App:
     def _controls(self):
         row = tk.Frame(self.root, bg=C["bg"])
         row.pack(fill="x", padx=18, pady=(0, 12))
+        self.controls_row = row
         self.start_btn = FlatButton(row, "▶  Start", self.start, C["accent"], C["accent_hi"])
         self.start_btn.pack(side="left")
         self.stop_btn = FlatButton(row, "■  Stop", self.stop, C["red"], C["red_hi"])
@@ -242,6 +378,7 @@ class App:
     def _log_area(self):
         head = tk.Frame(self.root, bg=C["bg"])
         head.pack(fill="x", padx=18)
+        self.activity_head = head
         tk.Label(head, text="ACTIVITY", bg=C["bg"], fg=C["muted"], font=f(9, "bold")).pack(side="left")
         clear = tk.Label(head, text="Clear", bg=C["bg"], fg=C["faint"], font=f(9), cursor="hand2")
         clear.pack(side="right")
@@ -261,6 +398,13 @@ class App:
         for tag, colour in (("time", C["faint"]), ("good", C["green"]), ("warn", C["orange"]), ("bad", C["red"])):
             self.text.tag_configure(tag, foreground=colour)
 
+    def _set_controls_visible(self, visible):
+        if visible:
+            if not self.controls_row.winfo_manager():
+                self.controls_row.pack(fill="x", padx=18, pady=(0, 12), before=self.activity_head)
+        else:
+            self.controls_row.pack_forget()
+
     def _footer(self):
         hotkey = load_config().get("stop_hotkey", "f8").upper()
         tk.Label(self.root, text=f"Press {hotkey} to stop at any time",
@@ -271,14 +415,21 @@ class App:
         if (mode is not self.current or self.settings_open) and not self.running():
             self.tab_widgets[mode.name][0].config(fg=C["text"] if on else C["muted"])
 
+    def _active_mode(self):
+        if self.current is self.raid_mode and self.raid_action == "record":
+            return self.record_route_mode
+        return self.current
+
     def select_mode(self, mode):
         if self.running() or self.busy_capturing:
             return
+        self._stop_location_pick()
         self._remember_option()
         self._hide_clicks()
         self.current = mode
         self.settings_open, self.page = False, None
         self.settings_canvas = None
+        self._set_controls_visible(True)
         for lbl, line in self.page_tabs.values():
             lbl.config(fg=C["muted"])
             line.config(bg=C["bg"])
@@ -303,6 +454,7 @@ class App:
     def open_page(self, page):
         if self.running() or self.busy_capturing:
             return
+        self._stop_location_pick()
         self._remember_option()
         self._hide_clicks()
         self.settings_open, self.page = True, page
@@ -314,6 +466,8 @@ class App:
             lbl.config(fg=C["text"] if p == page else C["muted"])
             line.config(bg=C["accent"] if p == page else C["bg"])
         self.option_widget, self.clicks_btn, self.action_btns = None, None, {}
+        self.raid_action_btns = {}
+        self._set_controls_visible(page != "settings")
         self.start_btn.set_enabled(False)  # Start runs a mode; pick a mode tab first
         if page == "images":
             for w in self.card.winfo_children():
@@ -328,6 +482,8 @@ class App:
         self._build_settings()
 
     def _build_settings(self, msg="", colour=None):
+        self.key_capture_widget = None
+        self.key_capture_var = None
         for w in self.card.winfo_children():
             w.destroy()
         inner = tk.Frame(self.card, bg=C["panel"])
@@ -335,8 +491,10 @@ class App:
         top = tk.Frame(inner, bg=C["panel"])
         top.pack(fill="x")
         tk.Label(top, text="Settings", bg=C["panel"], fg=C["text"], font=f(13, "bold")).pack(side="left")
-        FlatButton(top, "Save", self._save_settings, C["accent"], C["accent_hi"], size=10, padx=14,
-                   pady=5).pack(side="right")
+        self.settings_save_btn = FlatButton(
+            top, "Save", self._save_settings, C["accent"], C["accent_hi"], size=10, padx=14, pady=5
+        )
+        self.settings_save_btn.pack(side="right")
         FlatButton(top, "Revert", lambda: self._build_settings(), C["field"], C["border"], fg=C["text"], size=10, padx=12,
                    pady=5).pack(side="right", padx=(0, 6))
         FlatButton(top, "Show fewer" if self.settings_show_all else "Show all", self._toggle_show_all, C["panel"],
@@ -354,7 +512,7 @@ class App:
 
         area = tk.Frame(inner, bg=C["panel"])
         area.pack(fill="x")
-        canvas = tk.Canvas(area, bg=C["panel"], highlightthickness=0, height=170)
+        canvas = tk.Canvas(area, bg=C["panel"], highlightthickness=0, height=238)
         sb = ttk.Scrollbar(area, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
         body = tk.Frame(canvas, bg=C["panel"])
         win = canvas.create_window((0, 0), window=body, anchor="nw")
@@ -368,6 +526,20 @@ class App:
         self.settings_fields = []
         cfg, over = load_config(), overridden_paths()
         self._settings_section(body, cfg, (), over)
+        self.settings_saved_state = self._settings_form_state()
+        for _, _, var, _ in self.settings_fields:
+            var.trace_add("write", self._settings_changed)
+        self._update_settings_save_button()
+
+    def _settings_form_state(self):
+        return tuple(var.get() for _, _, var, _ in self.settings_fields)
+
+    def _settings_changed(self, *_):
+        self._update_settings_save_button()
+
+    def _update_settings_save_button(self):
+        if self.settings_save_btn is not None and self.settings_saved_state is not None:
+            self.settings_save_btn.set_enabled(self._settings_form_state() != self.settings_saved_state)
 
     def _settings_section(self, parent, d, path, over):
         """Plain values first, under a heading for this section, then each sub-section."""
@@ -393,6 +565,22 @@ class App:
             widget = tk.Checkbutton(row, variable=var, bg=C["panel"], activebackground=C["panel"],
                                     selectcolor=C["field"], fg=C["text"], highlightthickness=0, bd=0)
             widget.pack(side="left")
+        elif tuple(path) in KEYBIND_SETTINGS:
+            var = tk.StringVar(value=value if isinstance(value, str) else "")
+            widget = tk.Label(
+                row, text=self._keybind_label(var.get()), bg=C["field"], fg=C["text"],
+                font=f(10), anchor="w", padx=8, cursor="hand2", takefocus=True,
+                highlightthickness=1, highlightbackground=C["border"], highlightcolor=C["accent"],
+            )
+            widget.pack(side="left", fill="x", expand=True, ipady=4)
+            widget.bind("<Button-1>", lambda e, v=var, w=widget: self._begin_key_capture(v, w))
+            widget.bind("<KeyPress>", lambda e, v=var, w=widget: self._capture_setting_key(e, v, w))
+            widget.bind("<FocusOut>", lambda e, v=var, w=widget: self._cancel_key_capture(v, w))
+            if value is None:
+                clear = tk.Label(row, text="Clear", bg=C["panel"], fg=C["muted"],
+                                 font=f(9), cursor="hand2", padx=8)
+                clear.pack(side="left")
+                clear.bind("<Button-1>", lambda e, v=var, w=widget: self._clear_keybind(v, w))
         else:
             var = tk.StringVar(value=value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
             widget = tk.Entry(row, textvariable=var, bg=C["field"], fg=C["text"], insertbackground=C["text"],
@@ -400,6 +588,41 @@ class App:
                               highlightcolor=C["accent"])
             widget.pack(side="left", fill="x", expand=True, ipady=3)
         self.settings_fields.append((path, value, var, widget))
+
+    @staticmethod
+    def _keybind_label(key):
+        return key.upper() if key else "Not set (click to bind)"
+
+    def _begin_key_capture(self, var, widget):
+        if self.key_capture_widget is not None:
+            self._cancel_key_capture(self.key_capture_var, self.key_capture_widget)
+        self.key_capture_widget = widget
+        self.key_capture_var = var
+        widget.config(text="Press a key...", fg=C["accent_hi"], highlightbackground=C["accent"])
+        widget.focus_set()
+        return "break"
+
+    def _capture_setting_key(self, event, var, widget):
+        if self.key_capture_widget is not widget:
+            return
+        key = KEYSYM_ALIASES.get(event.keysym.lower(), event.keysym.lower())
+        var.set(key)
+        self.key_capture_widget = None
+        self.key_capture_var = None
+        widget.config(text=self._keybind_label(key), fg=C["text"], highlightbackground=C["border"])
+        return "break"
+
+    def _cancel_key_capture(self, var, widget):
+        if self.key_capture_widget is widget:
+            self.key_capture_widget = None
+            self.key_capture_var = None
+            widget.config(text=self._keybind_label(var.get()), fg=C["text"],
+                          highlightbackground=C["border"])
+
+    def _clear_keybind(self, var, widget):
+        var.set("")
+        widget.config(text=self._keybind_label(""), fg=C["text"], highlightbackground=C["border"])
+        return "break"
 
     @staticmethod
     def _parse_setting(original, text):
@@ -447,7 +670,15 @@ class App:
             self.log(f"Couldn't save settings: {e}", tag="bad")
             self.settings_msg.config(text=f"Couldn't save settings: {e}", fg=C["red"])
             return
-        msg = f"✓ Saved to {out.relative_to(ROOT).as_posix()}. Takes effect on the next Start."
+        try:
+            self.root.attributes("-topmost", bool(new.get("always_on_top", True)))
+        except tk.TclError as e:
+            msg = f"Saved settings, but couldn't apply always-on-top: {e}"
+            self.log(msg, tag="bad")
+            self._build_settings(msg, C["red"])
+            return
+        msg = (f"✓ Saved to {out.relative_to(ROOT).as_posix()}. Always-on-top applied now; "
+               "other settings take effect on the next Start.")
         self.log(msg, tag="good")
         self._build_settings(msg, C["green"])  # refresh the ● marks
 
@@ -465,19 +696,47 @@ class App:
     def _build_card(self):
         for w in self.card.winfo_children():
             w.destroy()
-        mode = self.current
+        mode = self._active_mode()
         inner = tk.Frame(self.card, bg=C["panel"])
         inner.pack(fill="x", padx=16, pady=14)
         tk.Label(inner, text=mode.name, bg=C["panel"], fg=C["text"], font=f(13, "bold")).pack(anchor="w")
         tk.Label(inner, text=mode.description, bg=C["panel"], fg=C["muted"], font=f(10),
                  wraplength=520, justify="left").pack(anchor="w", pady=(4, 0))
+        self.raid_action_btns = {}
+        if self.current is self.raid_mode:
+            row = tk.Frame(inner, bg=C["panel"])
+            row.pack(fill="x", pady=(12, 0))
+            tk.Label(row, text="Task", bg=C["panel"], fg=C["text"], font=f(10, "bold"),
+                     width=10, anchor="w").pack(side="left")
+            seg = tk.Frame(row, bg=C["field"], highlightthickness=1, highlightbackground=C["border"])
+            seg.pack(side="left")
+            for value, label in (("play", "Run Raid"), ("record", "Record Route"),
+                                 ("home", "Perform Homing"), ("reset_home", "Reset Home")):
+                button = tk.Label(seg, text=label, font=f(10, "bold"), padx=12, pady=5, cursor="hand2")
+                button.pack(side="left")
+                button.bind("<Button-1>", lambda e, v=value: self._set_raid_action(v))
+                on = value == self.raid_action
+                button.config(bg=C["accent"] if on else C["field"], fg="#ffffff" if on else C["muted"])
+                self.raid_action_btns[value] = button
         try:
             extra = ("" if mode.name == "Mob Farm" and self.farm_type == TIMED
                      else mode().info(load_config()))
         except Exception:
             extra = ""
+        self.autoclicker_info_label = None
         if extra:
-            tk.Label(inner, text=extra, bg=C["panel"], fg=C["faint"], font=f(9)).pack(anchor="w", pady=(6, 0))
+            self.autoclicker_info_label = tk.Label(
+                inner, text=extra, bg=C["panel"], fg=C["faint"], font=f(9)
+            )
+            self.autoclicker_info_label.pack(anchor="w", pady=(6, 0))
+        self.autoclicker_message = None
+        self.autoclicker_pick_btn = None
+        self.autoclicker_save_btn = None
+        self.autoclicker_saved_state = None
+        self.autoclicker_location_label = None
+        self.autoclicker_show_widget = None
+        if mode.name == "Auto-clicker":
+            self._build_autoclicker_controls(inner)
 
         self.option_var = tk.StringVar(value=self.option_values.get(mode.name, ""))
         self.option_widget = None
@@ -539,20 +798,296 @@ class App:
         if mode.name == "Mob Farm":
             self._set_farm_type(self.farm_type_var.get(), refresh=False)
 
+    def _build_autoclicker_controls(self, parent):
+        settings = load_config().get("afk", {})
+        self.autoclicker_rate_var = tk.StringVar(value=str(settings.get("rate_value", 1)))
+        unit = settings.get("rate_unit", "cps")
+        if unit not in ("cps", "ms"):
+            unit = "cps"
+        self._last_autoclicker_rate_unit = unit
+        self.autoclicker_unit_var = tk.StringVar(
+            value="Interval (ms)" if unit == "ms" else "Clicks per second"
+        )
+        self.autoclicker_target_var = tk.StringVar(value=settings.get("location_mode", "cursor"))
+        raw_position = settings.get("location")
+        self.autoclicker_position = None
+        if isinstance(raw_position, (list, tuple)) and len(raw_position) == 2:
+            try:
+                coordinates = tuple(float(v) for v in raw_position)
+                if all(math.isfinite(v) for v in coordinates):
+                    self.autoclicker_position = tuple(round(v) for v in coordinates)
+            except (OverflowError, TypeError, ValueError):
+                pass
+        if self.autoclicker_target_var.get() not in ("cursor", "fixed"):
+            self.autoclicker_target_var.set("cursor")
+        self.autoclicker_show_var = tk.BooleanVar(value=bool(settings.get("show_location", False)))
+
+        rate_row = tk.Frame(parent, bg=C["panel"])
+        rate_row.pack(fill="x", pady=(12, 0))
+        tk.Label(rate_row, text="Click rate", bg=C["panel"], fg=C["text"], font=f(10, "bold"),
+                 width=12, anchor="w").pack(side="left")
+        rate_entry = tk.Entry(rate_row, textvariable=self.autoclicker_rate_var, width=10, bg=C["field"],
+                              fg=C["text"], insertbackground=C["text"], relief="flat", font=f(10),
+                              highlightthickness=1, highlightbackground=C["border"],
+                              highlightcolor=C["accent"])
+        rate_entry.pack(side="left", ipady=5)
+        rate_entry.bind("<FocusOut>", self._normalize_autoclicker_rate_input)
+        rate_unit_widget = ttk.Combobox(
+            rate_row, textvariable=self.autoclicker_unit_var, state="readonly",
+            values=("Clicks per second", "Interval (ms)"), style="Dark.TCombobox",
+            font=f(10), width=23
+        )
+        rate_unit_widget.pack(side="left", padx=(8, 0))
+        rate_unit_widget.bind("<<ComboboxSelected>>", self._convert_autoclicker_rate)
+
+        target_row = tk.Frame(parent, bg=C["panel"])
+        target_row.pack(fill="x", pady=(10, 0))
+        tk.Label(target_row, text="Click at", bg=C["panel"], fg=C["text"], font=f(10, "bold"),
+                 width=12, anchor="w").pack(side="left")
+        for label, value in (("Current mouse position", "cursor"), ("Picked location", "fixed")):
+            tk.Radiobutton(target_row, text=label, variable=self.autoclicker_target_var, value=value,
+                           command=self._update_autoclicker_location_controls, bg=C["panel"],
+                           activebackground=C["panel"], fg=C["text"], selectcolor=C["field"],
+                           highlightthickness=0, bd=0).pack(side="left", padx=(0, 10))
+
+        location_row = tk.Frame(parent, bg=C["panel"])
+        location_row.pack(fill="x", pady=(8, 0))
+        tk.Label(location_row, text="Location", bg=C["panel"], fg=C["muted"], font=f(9),
+                 width=12, anchor="w").pack(side="left")
+        self.autoclicker_location_label = tk.Label(
+            location_row, text="Not set", bg=C["panel"], fg=C["text"], font=f(9), anchor="w"
+        )
+        self.autoclicker_location_label.pack(side="left")
+        self.autoclicker_pick_btn = FlatButton(
+            location_row, "Pick location", self._toggle_location_pick,
+            C["field"], C["border"], fg=C["text"], size=9, padx=10, pady=4
+        )
+        self.autoclicker_pick_btn.pack(side="left", padx=(8, 0))
+        self.autoclicker_show_widget = tk.Checkbutton(
+            location_row, text="Show location", variable=self.autoclicker_show_var,
+            command=self._toggle_autoclicker_marker, bg=C["panel"], activebackground=C["panel"],
+            fg=C["text"], selectcolor=C["field"], highlightthickness=0, bd=0
+        )
+        self.autoclicker_show_widget.pack(side="left", padx=(8, 0))
+
+        footer = tk.Frame(parent, bg=C["panel"])
+        footer.pack(fill="x", pady=(8, 0))
+        self.autoclicker_save_btn = FlatButton(
+            footer, "Save", self._save_autoclicker_settings, C["accent"], C["accent_hi"],
+            size=11, padx=18, pady=8
+        )
+        self.autoclicker_save_btn.pack(fill="x", padx=40)
+        self.autoclicker_message = tk.Label(parent, text="", bg=C["panel"], fg=C["muted"],
+                                            font=f(9), anchor="w")
+        self.autoclicker_message.pack(fill="x", pady=(3, 0))
+        self.autoclicker_saved_state = self._autoclicker_form_state()
+        for var in (self.autoclicker_rate_var, self.autoclicker_unit_var,
+                    self.autoclicker_target_var, self.autoclicker_show_var):
+            var.trace_add("write", self._autoclicker_settings_changed)
+        self._update_autoclicker_save_button()
+        self._update_autoclicker_location_controls()
+
+    def _autoclicker_form_state(self):
+        return (
+            self.autoclicker_rate_var.get(),
+            self.autoclicker_unit_var.get(),
+            self.autoclicker_target_var.get(),
+            self.autoclicker_position,
+            self.autoclicker_show_var.get(),
+        )
+
+    def _autoclicker_settings_changed(self, *_):
+        self._update_autoclicker_save_button()
+
+    def _update_autoclicker_save_button(self):
+        if self.autoclicker_save_btn is not None and self.autoclicker_saved_state is not None:
+            self.autoclicker_save_btn.set_enabled(
+                self._autoclicker_form_state() != self.autoclicker_saved_state
+            )
+
+    def _selected_autoclicker_rate_unit(self):
+        return "ms" if self.autoclicker_unit_var.get() == "Interval (ms)" else "cps"
+
+    def _normalize_autoclicker_rate_input(self, event=None):
+        unit = self._selected_autoclicker_rate_unit()
+        try:
+            value = normalize_click_rate(self.autoclicker_rate_var.get().strip(), unit)
+        except ValueError:
+            return
+        self.autoclicker_rate_var.set(f"{value:.12g}")
+
+    def _convert_autoclicker_rate(self, event=None):
+        old_unit = self._last_autoclicker_rate_unit
+        new_unit = self._selected_autoclicker_rate_unit()
+        if old_unit == new_unit:
+            return
+        try:
+            old_value = normalize_click_rate(self.autoclicker_rate_var.get().strip(), old_unit)
+            interval_ms = old_value if old_unit == "ms" else 1000 / old_value
+            new_value = interval_ms if new_unit == "ms" else 1000 / interval_ms
+            new_value = normalize_click_rate(new_value, new_unit)
+            self.autoclicker_rate_var.set(f"{new_value:.12g}")
+        except ValueError as exc:
+            self.autoclicker_unit_var.set(
+                "Interval (ms)" if old_unit == "ms" else "Clicks per second"
+            )
+            if self.autoclicker_message is not None:
+                self.autoclicker_message.config(text=f"Can't convert invalid click rate: {exc}",
+                                                fg=C["red"])
+            return
+        self._last_autoclicker_rate_unit = new_unit
+        if self.autoclicker_message is not None:
+            self.autoclicker_message.config(text="Rate converted; save to keep the change.",
+                                            fg=C["muted"])
+
+    def _update_autoclicker_location_controls(self):
+        if self.autoclicker_location_label is None:
+            return
+        position = self.autoclicker_position
+        fixed = self.autoclicker_target_var.get() == "fixed"
+        self.autoclicker_location_label.config(
+            text=f"{position[0]}, {position[1]}" if position else "Not set",
+            fg=C["text"] if fixed else C["faint"]
+        )
+        if not fixed and self.location_listener is not None:
+            self._stop_location_pick()
+        if self.autoclicker_pick_btn is not None:
+            self.autoclicker_pick_btn.set_enabled(fixed)
+            self.autoclicker_pick_btn.config(
+                text="Cancel pick" if fixed and self.location_listener is not None else "Pick location"
+            )
+        has_position = position is not None
+        if self.autoclicker_show_widget is not None:
+            self.autoclicker_show_widget.config(state="normal" if fixed and has_position else "disabled")
+        if not fixed or not has_position or not self.autoclicker_show_var.get():
+            self.overlay.hide()
+        else:
+            self.overlay.show([(position[0], position[1], "")])
+
+    def _toggle_autoclicker_marker(self):
+        if (self.autoclicker_show_var.get()
+                and (self.autoclicker_target_var.get() != "fixed" or self.autoclicker_position is None)):
+            self.autoclicker_show_var.set(False)
+            self.log("Pick a location before showing its marker.", tag="warn")
+        self._update_autoclicker_location_controls()
+
+    def _toggle_location_pick(self):
+        if self.running():
+            self.log("Stop the auto-clicker before picking a location.", tag="warn")
+            return
+        if self.location_listener is not None:
+            self._stop_location_pick()
+            return
+
+        if self.autoclicker_message is not None:
+            self.autoclicker_message.config(text="Click the desired screen location; click this button again to cancel.",
+                                            fg=C["orange"])
+
+        def on_click(x, y, button, pressed):
+            if pressed and button == mouse.Button.left:
+                self.events.put(("autoclicker_location", (x, y)))
+                return False
+
+        try:
+            self.location_listener = mouse.Listener(on_click=on_click)
+            self.location_listener.start()
+        except (OSError, RuntimeError) as exc:
+            self.location_listener = None
+            msg = f"Couldn't start location picker: {exc}"
+            self.log(msg, tag="bad")
+            if self.autoclicker_message is not None:
+                self.autoclicker_message.config(text=msg, fg=C["red"])
+            return
+        if self.autoclicker_pick_btn is not None:
+            self.autoclicker_pick_btn.config(text="Cancel pick")
+
+    def _stop_location_pick(self):
+        listener, self.location_listener = self.location_listener, None
+        if listener is not None:
+            listener.stop()
+            if self.autoclicker_pick_btn is not None:
+                self.autoclicker_pick_btn.config(text="Pick location")
+
+    def _set_autoclicker_location(self, x, y):
+        self.location_listener = None
+        if self.current.name != "Auto-clicker":
+            return
+        self.autoclicker_position = (round(x), round(y))
+        self.autoclicker_target_var.set("fixed")
+        self._update_autoclicker_location_controls()
+        if self.autoclicker_pick_btn is not None:
+            self.autoclicker_pick_btn.config(text="Pick location")
+        if self.autoclicker_message is not None:
+            self.autoclicker_message.config(
+                text=f"Selected {self.autoclicker_position[0]}, {self.autoclicker_position[1]}. Save to keep it.",
+                fg=C["green"]
+            )
+        self._update_autoclicker_save_button()
+
+    def _save_autoclicker_settings(self):
+        if self.running():
+            msg = "Stop the auto-clicker before saving setting changes."
+            self.log(msg, tag="warn")
+            self.autoclicker_message.config(text=msg, fg=C["orange"])
+            return False
+        try:
+            unit = self._selected_autoclicker_rate_unit()
+            value = normalize_click_rate(self.autoclicker_rate_var.get().strip(), unit)
+            self.autoclicker_rate_var.set(f"{value:.12g}")
+        except (TypeError, ValueError) as exc:
+            msg = f"Invalid click rate: {exc}"
+            self.log(msg, tag="warn")
+            self.autoclicker_message.config(text=msg, fg=C["red"])
+            return False
+
+        location_mode = self.autoclicker_target_var.get()
+        if location_mode == "fixed" and self.autoclicker_position is None:
+            msg = "Pick a screen location before selecting Picked location."
+            self.log(msg, tag="warn")
+            self.autoclicker_message.config(text=msg, fg=C["red"])
+            return False
+
+        config = load_config()
+        settings = config.setdefault("afk", {})
+        settings.update({
+            "rate_unit": unit,
+            "rate_value": value,
+            "location_mode": location_mode,
+            "location": list(self.autoclicker_position) if self.autoclicker_position else None,
+            "show_location": bool(self.autoclicker_show_var.get()),
+        })
+        try:
+            out = save_config(config)
+        except Exception as exc:
+            msg = f"Couldn't save auto-clicker settings: {exc}"
+            self.log(msg, tag="bad")
+            self.autoclicker_message.config(text=msg, fg=C["red"])
+            return False
+        msg = f"Saved auto-clicker settings to {out.relative_to(ROOT).as_posix()}."
+        self.log(msg, tag="good")
+        self.autoclicker_message.config(text=msg, fg=C["green"])
+        if self.autoclicker_info_label is not None:
+            self.autoclicker_info_label.config(text=MODES["Auto-clicker"]().info(load_config()))
+        self._update_autoclicker_location_controls()
+        self.autoclicker_saved_state = self._autoclicker_form_state()
+        self._update_autoclicker_save_button()
+        return True
+
     def _set_action(self, action):
         """Play/Record switch (only on tabs that have one)."""
         if self.running() or not self.action_btns:
             return
         self.action_var.set(action)
-        self.action_values[self.current.name] = action
+        mode = self._active_mode()
+        self.action_values[mode.name] = action
         for a, b in self.action_btns.items():
             on = a == action
             b.config(bg=C["accent"] if on else C["field"], fg="#ffffff" if on else C["muted"])
-        if self.current.option_kind == "farms" and self.option_widget is not None:
+        if mode.option_kind == "farms" and self.option_widget is not None:
             recording = action == "Record"
             # Record: type a new name (or pick one to replace). Play: pick from the list.
             self.option_widget.config(state="normal" if recording else "readonly")
-            self.option_label.config(text="New name" if recording else (self.current.option_label or "Option"))
+            self.option_label.config(text="New name" if recording else (mode.option_label or "Option"))
             if not recording and self.option_var.get() not in self.option_widget["values"]:
                 vals = self.option_widget["values"]
                 self.option_var.set(vals[0] if vals else "")
@@ -567,12 +1102,21 @@ class App:
             button.config(bg=C["accent"] if on else C["field"], fg="#ffffff" if on else C["muted"])
         if farm_type == TIMED:
             self._hide_clicks()
-            if self.clicks_btn is not None:
-                self.clicks_btn.pack_forget()
-        elif self.clicks_btn is not None and not self.clicks_btn.winfo_manager():
+        if self.clicks_btn is not None and not self.clicks_btn.winfo_manager():
             self.clicks_btn.pack(side="left", padx=(6, 0))
         if refresh:
             self._load_options()
+
+    def _set_raid_action(self, action):
+        if (self.running() or self.current is not self.raid_mode
+                or action not in ("play", "record", "home", "reset_home")):
+            return
+        if action == self.raid_action:
+            return
+        self._remember_option()
+        self._hide_clicks()
+        self.raid_action = action
+        self._build_card()
 
     # ---- Mob Farm placement helper: red circles where the recording clicks -------------------
     def _toggle_clicks(self):
@@ -583,7 +1127,7 @@ class App:
 
     def _show_clicks(self):
         name = self.option_var.get().strip()
-        if self.current.name != "Mob Farm" or self.farm_type != TARGETED:
+        if self.current.name != "Mob Farm":
             return
         points = click_points(name, self.farm_type)
         if not points:
@@ -608,23 +1152,24 @@ class App:
             self._show_clicks()
 
     def _load_options(self):
-        kind = self.current.option_kind
+        mode = self._active_mode()
+        kind = mode.option_kind
         if kind not in ("routes", "farms") or not isinstance(self.option_widget, ttk.Combobox):
             return
-        if self.current.name == "Mob Farm":
+        if mode.name == "Mob Farm":
             names = farm_names(self.farm_type)
         else:
             names = route_names()
         self.option_widget["values"] = names
-        recording = self.current.actions and self.action_var.get() == "Record"
+        recording = mode.actions and self.action_var.get() == "Record"
         if not recording and self.option_var.get() not in names:
             self.option_var.set(names[0] if names else "")
-        if not names and self.current.option_kind == "routes":
-            self.log("No recorded routes yet: use the Record Route tab first.")
+        if not names and kind == "routes":
+            self.log("No recorded routes yet: switch the Raid task to Record Route first.")
 
     def _remember_option(self):
         if getattr(self, "option_var", None) is not None:
-            self.option_values[self.current.name] = self.option_var.get()
+            self.option_values[self._active_mode().name] = self.option_var.get()
 
     # ---- run / stop -----------------------------------------------------------------------
     def running(self):
@@ -633,10 +1178,14 @@ class App:
     def start(self):
         if self.running() or self.settings_open:
             return
-        mode_cls = self.current
+        mode_cls = self._active_mode()
+        if mode_cls.name == "Auto-clicker":
+            self._stop_location_pick()
+            if not self._save_autoclicker_settings():
+                return
         option = self.option_var.get().strip() if self.option_widget is not None else ""
         if mode_cls.option_kind == "routes" and not option:
-            self.log("Pick a route first (record one in the Record Route tab).", tag="warn")
+            self.log("Pick a route first (or switch the Raid task to Record Route).", tag="warn")
             return
         if mode_cls.option_kind == "text" and not option:
             self.log(f"Enter a {mode_cls.option_label.lower() or 'value'} first.", tag="warn")
@@ -647,7 +1196,12 @@ class App:
         if mode_cls.name == "Record Route" and not active_profile():
             self.log("Select a profile before recording a route.", tag="warn")
             return
+        if self.current is self.raid_mode and self.raid_action == "reset_home" and not active_profile():
+            self.log("Select a profile before resetting a raid home.", tag="warn")
+            return
         action = self.action_var.get() if mode_cls.actions else ""
+        if mode_cls is self.raid_mode:
+            action = self.raid_action
         if mode_cls.option_kind == "farms":
             farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
             if action == "Record" and not option:
@@ -659,7 +1213,8 @@ class App:
                 self.log("Pick a recording first (switch to Record to make one).", tag="warn")
                 return
         self._remember_option()
-        self._hide_clicks()
+        if mode_cls.name != "Auto-clicker":
+            self._hide_clicks()
         self.ctx = Context(load_config(), self.log, option)  # config is re-read every start
         self.ctx.action = action
         self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
@@ -704,13 +1259,17 @@ class App:
                 lbl.config(fg=C["faint"] if on else C["muted"])
         for b in self.action_btns.values():
             b.config(cursor="arrow" if on else "hand2")
+        for b in self.raid_action_btns.values():
+            b.config(cursor="arrow" if on else "hand2")
         if self.clicks_btn is not None:
             self.clicks_btn.set_enabled(not on)
+        if self.autoclicker_pick_btn is not None:
+            self.autoclicker_pick_btn.set_enabled(not on)
         if self.option_widget is not None:
             if on:
                 self.option_widget.config(state="disabled")
             elif isinstance(self.option_widget, ttk.Combobox):
-                editable = self.current.option_kind == "farms" and self.action_var.get() == "Record"
+                editable = self._active_mode().option_kind == "farms" and self.action_var.get() == "Record"
                 self.option_widget.config(state="normal" if editable else "readonly")
                 self._load_options()  # pick up a recording that was just saved
             else:
@@ -759,8 +1318,11 @@ class App:
     # ---- main loop ----------------------------------------------------------------------------
     def tick(self):
         while not self.events.empty():
-            if self.events.get() == "stop":
+            event = self.events.get()
+            if event == "stop":
                 self.stop()
+            elif isinstance(event, tuple) and event[0] == "autoclicker_location":
+                self._set_autoclicker_location(*event[1])
         while not self.logq.empty():
             self._write(*self.logq.get())
         if self.running():
@@ -772,8 +1334,18 @@ class App:
                 left = max(0, int(self.countdown_until - time.time() + 0.99))
                 self._set_status(f"Starting in {left}s…", C["orange"])
             else:
-                self._set_status(f"Running {self.current.name}", C["green"])
+                self._set_status(f"Running {self._active_mode().name}", C["green"])
         self.root.after(100, self.tick)
+
+    def _on_close(self):
+        self._stop_location_pick()
+        try:
+            state = "zoomed" if self.root.state() == "zoomed" else "normal"
+            bounds = _current_window_bounds(self.root)
+            save_window_geometry(self.root.geometry(), state, bounds)
+        except (OSError, ValueError) as exc:
+            print(f"[warn] Could not save window geometry: {exc}")
+        self.root.destroy()
 
 
 if __name__ == "__main__":

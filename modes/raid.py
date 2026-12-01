@@ -23,8 +23,9 @@ import time
 from pathlib import Path
 
 import numpy as np
+from pynput.mouse import Controller
 
-from core import HUD, OPPOSITE, ROOT, Homing, route_path
+from core import HUD, OPPOSITE, ROOT, Homing, inp, route_path
 from . import Mode, register
 
 
@@ -88,6 +89,9 @@ class RaidMode(Mode):
 
     def run(self, ctx):
         s = self.settings(ctx)
+        if ctx.action in ("home", "reset_home"):
+            self.run_home_action(ctx, s)
+            return
         img = s["images"]
         maps = s["maps"]
         if ctx.option:
@@ -138,6 +142,54 @@ class RaidMode(Mode):
 
         ctx.log(f"Raid mode stopped. Raids this session: {self.raids}")
 
+    def run_home_action(self, ctx, settings):
+        route = settings["maps"].get(ctx.option, {"route": ctx.option})["route"]
+        route_name = Path(route).stem
+        homing = Homing(ctx, settings.get("home"))
+        if ctx.action == "home":
+            if not homing.load(route_name):
+                ctx.log(f"No saved home for '{route_name}'. Use Reset Home while at the desired spot first.")
+                return
+            ctx.log(f"Trying to home to '{route_name}'")
+            homing.go_home()
+        else:
+            ctx.log(f"Preparing camera and resetting '{route_name}' home; keep hands off.")
+            if not self.reset_home_camera(ctx):
+                return
+            if homing.capture(route_name):
+                homing.go_home()
+                ctx.log(f"Home reset for '{route_name}'.")
+            else:
+                ctx.log(f"Couldn't reset '{route_name}' home; the existing home was left unchanged.")
+
+    @staticmethod
+    def reset_home_camera(ctx):
+        mouse = Controller()
+        deadline = time.monotonic() + 1.0
+        while not ctx.stopped:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            mouse.scroll(0, -1)
+            if not ctx.sleep(min(0.1, remaining), exact=True):
+                return False
+        if ctx.stopped:
+            return False
+        input_pause = inp.PAUSE
+        inp.PAUSE = 0
+        try:
+            inp.mouseDown(button="right")
+            try:
+                for _ in range(20):
+                    ctx._nudge(0, 100)
+                    if not ctx.sleep(0.01, exact=True):
+                        return False
+            finally:
+                inp.mouseUp(button="right")
+        finally:
+            inp.PAUSE = input_pause
+        return True
+
     # ---- lobby -------------------------------------------------------------
     def pick_map(self, ctx, maps, img):
         if img.get("open_raids") and ctx.click_image(img["open_raids"]):
@@ -180,7 +232,6 @@ class RaidMode(Mode):
             ctx.log(f"WARNING: route has {stages} stage changes, expected {s.get('stages_per_raid', 3)}. Re-record it.")
         start, stop_no = time.time(), 0
         self.card_picked = False
-        self.old_stage_room = None
         self.in_boss_stage = self.boss_seen = self.boss_dead = False
         stages_seen = 0
         self.ensure_auto_attack(ctx, s)
@@ -224,7 +275,6 @@ class RaidMode(Mode):
                 stop_no += 1
                 ctx.log(f"Fight stop {stop_no}/{stops}")
                 self.fight(ctx, s["fight"])
-                self.old_stage_room = self.hud.room_img()  # e.g. "4/4" of the stage we're finishing
                 upcoming = [k for k, d in segments[idx + 1:] if k != "walk" or d]
                 if upcoming[:1] != ["stage"]:
                     ctx.sleep(1.5)  # quick look in case a card menu appears anyway
@@ -312,9 +362,10 @@ class RaidMode(Mode):
         ctx.log("Couldn't turn Auto attack on")
 
     def wait_for_stage(self, ctx, s, img):
-        """Stage marker: card picked -> Next Stage clicked -> new stage's HUD showing a different
-        room counter (e.g. 4/4 -> 1/4). The HUD stays visible behind the Next Stage button, so
-        'HUD visible' alone doesn't mean the stage changed."""
+        """Wait for the card and Next Stage UI to clear and the raid HUD to be available.
+
+        The room counter can show the same first-room value before and after a stage change.
+        """
         c = s["cards"]
         timeout = s.get("stage_timeout_sec", 30)
         ctx.log("Waiting for card menu / Next Stage / new stage")
@@ -329,18 +380,14 @@ class RaidMode(Mode):
                 self.press_next_stage(ctx, c)
                 continue
             if self.card_picked and self.hud.setup():
-                room = self.hud.room_img()
-                if self.old_stage_room is None or self.hud.changed(self.old_stage_room, room):
-                    ctx.log(f"Next stage loaded ({time.time() - start:.0f}s)")
-                    ctx.sleep(1.5)  # let spawn and camera settle
-                    self.ensure_auto_attack(ctx, s)
-                    self.card_picked = False
-                    self.old_stage_room = None
-                    return "OK"
+                ctx.log(f"Next stage loaded ({time.time() - start:.0f}s)")
+                ctx.sleep(1.5)  # let spawn and camera settle
+                self.ensure_auto_attack(ctx, s)
+                self.card_picked = False
+                return "OK"
             ctx.sleep(0.5, exact=True)
         ctx.log("Next stage not detected in time; continuing anyway")
         self.card_picked = False
-        self.old_stage_room = None
         return "TIMEOUT"
 
     def press_next_stage(self, ctx, c):

@@ -1,6 +1,7 @@
 """Unit and synthetic acceptance tests for IconMatcher and MobFarmMode."""
 
 import json
+import queue
 import sys
 import tempfile
 import types
@@ -42,9 +43,12 @@ def _install_input_stubs():
 _install_input_stubs()
 
 import core  # noqa: E402
+import main  # noqa: E402
 from icon import IconMatcher  # noqa: E402
 from onboarding import guide_steps  # noqa: E402
+from modes.afk import AFKMode, click_interval_seconds, normalize_click_rate  # noqa: E402
 from modes import mob_farm  # noqa: E402
+from modes.raid import RaidMode  # noqa: E402
 
 
 class FakeCtx:
@@ -58,6 +62,7 @@ class FakeCtx:
         self.now = 1000.0
         self.logs = []
         self.nudges = []
+        self.sleeps = []
         self._grab_fn = grab_fn or (lambda region: np.zeros((300, 300), dtype=np.uint8))
         self._find_fn = find_fn or (lambda image: None)
 
@@ -67,10 +72,11 @@ class FakeCtx:
     def sleep(self, seconds, exact=False):
         if self.stopped:
             return False
+        self.sleeps.append(float(seconds))
         self.now += max(0.0, float(seconds))
         return True
 
-    def _nudge(self, dx, dy):
+    def _nudge(self, dx, dy, pause=True):
         self.nudges.append((dx, dy))
 
     def grab(self, region, colour=False):
@@ -78,6 +84,537 @@ class FakeCtx:
 
     def find(self, image_name):
         return self._find_fn(image_name)
+
+    def locate_box(self, image_name, region=None):
+        point = self._find_fn(image_name)
+        if point is None:
+            return None
+        return point[0], point[1], 1, 1
+
+
+class TestRaidStageTransition(unittest.TestCase):
+    def test_stage_load_does_not_require_room_counter_change(self):
+        mode = RaidMode.__new__(RaidMode)
+        mode.card_picked = True
+        mode.old_stage_room = np.zeros((2, 2), dtype=np.uint8)
+        mode.hud = mock.Mock()
+        mode.hud.setup.return_value = True
+        mode.hud.room_img.return_value = mode.old_stage_room
+        mode.hud.changed.return_value = False
+        mode.raid_over = mock.Mock(return_value=False)
+        mode.ensure_auto_attack = mock.Mock()
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            locate_box=mock.Mock(return_value=None),
+            find=mock.Mock(return_value=None),
+            sleep=mock.Mock(),
+            log=mock.Mock(),
+        )
+        clock = [0.0]
+
+        def now():
+            value = clock[0]
+            clock[0] += 0.1
+            return value
+
+        with mock.patch("modes.raid.time.time", side_effect=now):
+            result = mode.wait_for_stage(
+                ctx, {"cards": {"title_image": "card_title", "confirm_image": "confirm"},
+                      "stage_timeout_sec": 0.5}, None
+            )
+
+        self.assertEqual(result, "OK")
+        self.assertFalse(mode.card_picked)
+        mode.hud.room_img.assert_not_called()
+        mode.hud.changed.assert_not_called()
+        mode.ensure_auto_attack.assert_called_once()
+
+
+class TestContextClick(unittest.TestCase):
+    def test_click_uses_pre_optimization_timing(self):
+        ctx = core.Context({})
+        sleeps = []
+        with mock.patch.object(core, "inp") as input_mock, \
+                mock.patch.object(ctx, "_nudge"), \
+                mock.patch.object(ctx, "sleep", side_effect=lambda seconds, exact=False: sleeps.append(seconds)):
+            ctx.click(100, 200)
+
+        self.assertEqual(sleeps, [0.1])
+        self.assertEqual(input_mock.moveTo.call_args_list, [
+            mock.call(76, 200),
+            mock.call(100, 200),
+        ])
+        input_mock.mouseDown.assert_called_once_with()
+        input_mock.mouseUp.assert_called_once_with()
+
+    def test_click_accepts_short_hold_for_auto_clicker(self):
+        ctx = core.Context({})
+        with mock.patch.object(core, "inp"), \
+                mock.patch.object(ctx, "_nudge"), \
+                mock.patch.object(ctx, "sleep") as sleep:
+            ctx.click(hold_sec=0.01)
+
+        sleep.assert_called_once_with(0.01, exact=True)
+
+    def test_normal_fixed_click_skips_roblox_movement(self):
+        ctx = core.Context({})
+        with mock.patch.object(core, "inp") as input_mock, \
+                mock.patch.object(ctx, "_nudge") as nudge, \
+                mock.patch.object(ctx, "sleep"):
+            ctx.click(100, 200, roblox_movement=False)
+
+        input_mock.moveTo.assert_called_once_with(100, 200)
+        nudge.assert_not_called()
+
+    def test_targeted_click_uses_pre_optimization_timing(self):
+        ctx = FakeCtx()
+        with mock.patch.object(mob_farm, "inp") as input_mock, \
+                mock.patch.object(ctx, "_nudge") as nudge:
+            mob_farm.MobFarmMode()._click(ctx, 100, 200, "right")
+
+        self.assertEqual(ctx.now, 1000.06)
+        input_mock.moveTo.assert_called_once_with(100, 200)
+        input_mock.mouseDown.assert_called_once_with(button="right")
+        input_mock.mouseUp.assert_called_once_with(button="right")
+        nudge.assert_has_calls([
+            mock.call(1, 0),
+            mock.call(-1, 0),
+        ])
+
+
+class TestAlwaysOnTopSettings(unittest.TestCase):
+    def test_always_on_top_is_a_shared_default_and_common_setting(self):
+        self.assertIs(core.shared_config()["always_on_top"], True)
+        self.assertIn(("always_on_top",), main.COMMON_SETTINGS)
+
+    def test_saving_always_on_top_updates_the_current_window(self):
+        app = main.App.__new__(main.App)
+        app.settings_fields = [
+            (("always_on_top",), True, mock.Mock(get=mock.Mock(return_value=False)), object())
+        ]
+        app.root = mock.Mock()
+        app.log = mock.Mock()
+        app._build_settings = mock.Mock()
+
+        with mock.patch.object(main, "load_config", return_value={"always_on_top": True}), \
+                mock.patch.object(
+                    main, "save_config", return_value=main.ROOT / "shared" / "config.json"
+                ) as save:
+            app._save_settings()
+
+        self.assertFalse(save.call_args[0][0]["always_on_top"])
+        app.root.attributes.assert_called_once_with("-topmost", False)
+
+    def test_settings_save_button_enables_only_after_a_change(self):
+        app = main.App.__new__(main.App)
+        variable = mock.Mock(get=mock.Mock(return_value="before"))
+        app.settings_fields = [(("setting",), "before", variable, object())]
+        app.settings_saved_state = ("before",)
+        app.settings_save_btn = mock.Mock()
+
+        app._update_settings_save_button()
+        app.settings_save_btn.set_enabled.assert_called_with(False)
+        variable.get.return_value = "after"
+        app._update_settings_save_button()
+        app.settings_save_btn.set_enabled.assert_called_with(True)
+
+
+class TestMobFarmDefaults(unittest.TestCase):
+    def test_post_click_wait_defaults_to_three_seconds(self):
+        self.assertEqual(mob_farm.DEFAULTS["post_click_wait_sec"], 3)
+
+    def test_hover_settle_delay_defaults_to_point_one_seconds(self):
+        self.assertEqual(mob_farm.DEFAULTS["hover_settle_sec"], 0.1)
+
+    def test_attack_icon_respawn_timeout_defaults_to_one_second(self):
+        self.assertEqual(mob_farm.DEFAULTS["respawn_wait_sec"], 1)
+
+
+class TestAutoClicker(unittest.TestCase):
+    def test_shared_default_is_one_click_per_second(self):
+        settings = core.shared_config()["afk"]
+        self.assertEqual(settings["rate_unit"], "cps")
+        self.assertEqual(settings["rate_value"], 1)
+        self.assertIn("Auto-clicker", main.MODES)
+
+    def test_rate_units_convert_to_intervals_and_enforce_minimum(self):
+        self.assertEqual(click_interval_seconds({"rate_unit": "cps", "rate_value": 1}), 1)
+        self.assertEqual(click_interval_seconds({"rate_unit": "ms", "rate_value": 50}), 0.05)
+        self.assertEqual(click_interval_seconds({"rate_unit": "ms", "rate_value": 49}), 0.05)
+        self.assertEqual(click_interval_seconds({"rate_unit": "cps", "rate_value": 21}), 0.05)
+        self.assertEqual(normalize_click_rate(49, "ms"), 50)
+        self.assertEqual(normalize_click_rate(21, "cps"), 20)
+
+    def test_changing_rate_units_preserves_click_interval(self):
+        app = main.App.__new__(main.App)
+        app.autoclicker_rate_var = mock.Mock(get=mock.Mock(return_value="2"))
+        app.autoclicker_unit_var = mock.Mock(get=mock.Mock(return_value="Interval (ms)"))
+        app._last_autoclicker_rate_unit = "cps"
+        app.autoclicker_message = None
+
+        app._convert_autoclicker_rate()
+
+        app.autoclicker_rate_var.set.assert_called_once_with("500")
+        self.assertEqual(app._last_autoclicker_rate_unit, "ms")
+
+    def test_saving_auto_clicker_controls_persists_config_values(self):
+        app = main.App.__new__(main.App)
+        app.worker = None
+        app.autoclicker_rate_var = mock.Mock(get=mock.Mock(return_value="2"))
+        app.autoclicker_unit_var = mock.Mock(get=mock.Mock(return_value="Clicks per second"))
+        app.autoclicker_target_var = mock.Mock(get=mock.Mock(return_value="fixed"))
+        app.autoclicker_position = (100, 200)
+        app.autoclicker_show_var = mock.Mock(get=mock.Mock(return_value=True))
+        app.autoclicker_message = mock.Mock()
+        app.autoclicker_location_label = mock.Mock()
+        app.autoclicker_pick_btn = None
+        app.autoclicker_show_widget = mock.Mock()
+        app.autoclicker_info_label = None
+        app.overlay = mock.Mock()
+        app.log = mock.Mock()
+        app.autoclicker_save_btn = mock.Mock()
+        app.autoclicker_saved_state = ("1", "Clicks per second", "cursor", None, False)
+
+        with mock.patch.object(main, "load_config", return_value={"afk": {}}), \
+                mock.patch.object(
+                    main, "save_config", return_value=main.ROOT / "shared" / "config.json"
+                ) as save:
+            self.assertTrue(app._save_autoclicker_settings())
+
+        saved = save.call_args[0][0]["afk"]
+        self.assertEqual(saved["rate_unit"], "cps")
+        self.assertEqual(saved["rate_value"], 2)
+        self.assertEqual(saved["location_mode"], "fixed")
+        self.assertEqual(saved["location"], [100, 200])
+        self.assertTrue(saved["show_location"])
+        app.autoclicker_save_btn.set_enabled.assert_called_with(False)
+
+    def test_auto_clicker_save_button_tracks_form_changes(self):
+        app = main.App.__new__(main.App)
+        app.autoclicker_rate_var = mock.Mock(get=mock.Mock(return_value="1"))
+        app.autoclicker_unit_var = mock.Mock(get=mock.Mock(return_value="Clicks per second"))
+        app.autoclicker_target_var = mock.Mock(get=mock.Mock(return_value="cursor"))
+        app.autoclicker_position = None
+        app.autoclicker_show_var = mock.Mock(get=mock.Mock(return_value=False))
+        app.autoclicker_saved_state = ("1", "Clicks per second", "cursor", None, False)
+        app.autoclicker_save_btn = mock.Mock()
+
+        app._update_autoclicker_save_button()
+        app.autoclicker_save_btn.set_enabled.assert_called_with(False)
+        app.autoclicker_rate_var.get.return_value = "2"
+        app._update_autoclicker_save_button()
+        app.autoclicker_save_btn.set_enabled.assert_called_with(True)
+
+    def test_fixed_location_is_clicked_at_the_saved_coordinates(self):
+        class StoppingContext:
+            config = {"afk": {"rate_unit": "ms", "rate_value": 50, "location_mode": "fixed",
+                              "location": [120, 240]}}
+            stopped = False
+
+            def __init__(self):
+                self.clicks = []
+                self.logs = []
+
+            def log(self, message):
+                self.logs.append(message)
+
+            def click(self, *args, **kwargs):
+                self.clicks.append((args, kwargs))
+
+            def sleep(self, seconds, exact=False):
+                self.wait = seconds
+                return False
+
+        ctx = StoppingContext()
+        AFKMode().run(ctx)
+
+        self.assertEqual(
+            ctx.clicks, [((120, 240), {"hold_sec": 0.01, "roblox_movement": True})]
+        )
+        self.assertGreaterEqual(ctx.wait, 0)
+
+    def test_fixed_location_uses_roblox_movement_for_only_first_two_clicks(self):
+        class RepeatingContext:
+            config = {"afk": {"rate_unit": "cps", "rate_value": 20, "location_mode": "fixed",
+                              "location": [120, 240]}}
+            stopped = False
+
+            def __init__(self):
+                self.clicks = []
+
+            def log(self, message):
+                pass
+
+            def click(self, *args, **kwargs):
+                self.clicks.append((args, kwargs))
+
+        ctx = RepeatingContext()
+        with mock.patch("modes.afk._sleep_interval", side_effect=[True, True, False]):
+            AFKMode().run(ctx)
+
+        self.assertEqual(
+            [kwargs["roblox_movement"] for _, kwargs in ctx.clicks],
+            [True, True, False]
+        )
+
+    def test_location_picker_queues_the_next_left_click(self):
+        app = main.App.__new__(main.App)
+        app.worker = None
+        app.location_listener = None
+        app.autoclicker_message = mock.Mock()
+        app.autoclicker_pick_btn = mock.Mock()
+        app.events = queue.Queue()
+        listener = mock.Mock()
+
+        with mock.patch.object(main.mouse, "Listener", return_value=listener) as make_listener:
+            app._toggle_location_pick()
+            callback = make_listener.call_args[1]["on_click"]
+            result = callback(120, 240, main.mouse.Button.left, True)
+
+        self.assertFalse(result)
+        self.assertEqual(app.events.get_nowait(), ("autoclicker_location", (120, 240)))
+
+
+class TestMobFarmClickOverlay(unittest.TestCase):
+    def test_show_clicks_uses_selected_recording_mode(self):
+        app = main.App.__new__(main.App)
+        app.current = types.SimpleNamespace(name="Mob Farm")
+        app.farm_type = mob_farm.TIMED
+        app.option_var = mock.Mock()
+        app.option_var.get.return_value = "timed_rec"
+        app.clicks_btn = mock.Mock()
+        app.overlay = mock.Mock()
+        app.log = mock.Mock()
+        points = [(100, 200, "1")]
+
+        with mock.patch.object(main, "click_points", return_value=points) as get_points:
+            main.App._show_clicks(app)
+
+        get_points.assert_called_once_with("timed_rec", mob_farm.TIMED)
+        app.overlay.show.assert_called_once_with(points)
+
+    def test_click_button_stays_visible_for_timed_replay(self):
+        app = main.App.__new__(main.App)
+        app.worker = None
+        app.farm_type = mob_farm.TARGETED
+        app.farm_type_var = mock.Mock()
+        app.farm_type_btns = {mob_farm.TIMED: mock.Mock(), mob_farm.TARGETED: mock.Mock()}
+        app.clicks_btn = mock.Mock()
+        app.clicks_btn.winfo_manager.return_value = "pack"
+        app._hide_clicks = mock.Mock()
+        app._load_options = mock.Mock()
+
+        main.App._set_farm_type(app, mob_farm.TIMED)
+
+        app.clicks_btn.pack_forget.assert_not_called()
+        app._hide_clicks.assert_called_once_with()
+
+
+class TestRaidTabSelection(unittest.TestCase):
+    def test_task_switch_uses_separate_route_and_map_name_values(self):
+        app = main.App.__new__(main.App)
+        app.raid_mode = main.MODES["Raid"]
+        app.record_route_mode = main.MODES["Record Route"]
+        app.current = app.raid_mode
+        app.raid_action = "play"
+        app.worker = None
+        app.option_values = {}
+        app.option_var = mock.Mock()
+        app.option_var.get.return_value = "Marines"
+        app._hide_clicks = mock.Mock()
+        app._build_card = mock.Mock()
+
+        main.App._set_raid_action(app, "record")
+        self.assertIs(app._active_mode(), app.record_route_mode)
+        self.assertEqual(app.option_values["Raid"], "Marines")
+
+        app.option_var.get.return_value = "New Map"
+        main.App._set_raid_action(app, "play")
+        self.assertIs(app._active_mode(), app.raid_mode)
+        self.assertEqual(app.option_values["Record Route"], "New Map")
+
+        main.App._set_raid_action(app, "home")
+        self.assertIs(app._active_mode(), app.raid_mode)
+        main.App._set_raid_action(app, "reset_home")
+        self.assertIs(app._active_mode(), app.raid_mode)
+
+
+class TestRaidHomeActions(unittest.TestCase):
+    def test_try_homing_loads_and_uses_the_selected_raid_home(self):
+        settings = {"maps": {"Marines": {"route": "Marines"}}, "home": {"settle_sec": 0.1}}
+        ctx = types.SimpleNamespace(action="home", option="Marines", config={"raid": settings},
+                                    log=mock.Mock())
+
+        with mock.patch("modes.raid.Homing") as homing_class:
+            homing_class.return_value.load.return_value = True
+            RaidMode().run(ctx)
+
+        homing_class.assert_called_once_with(ctx, settings["home"])
+        homing_class.return_value.load.assert_called_once_with("Marines")
+        homing_class.return_value.go_home.assert_called_once_with()
+        homing_class.return_value.capture.assert_not_called()
+
+    def test_reset_home_captures_current_spot_and_returns_to_it(self):
+        settings = {"maps": {"Marines": {"route": "Marines"}}}
+        ctx = types.SimpleNamespace(action="reset_home", option="Marines", config={"raid": settings},
+                                    log=mock.Mock())
+
+        with mock.patch("modes.raid.Homing") as homing_class, \
+                mock.patch.object(RaidMode, "reset_home_camera", return_value=True) as camera:
+            homing_class.return_value.capture.return_value = True
+            RaidMode().run(ctx)
+
+        camera.assert_called_once_with(ctx)
+        homing_class.return_value.capture.assert_called_once_with("Marines")
+        homing_class.return_value.go_home.assert_called_once_with()
+
+    def test_reset_home_camera_scrolls_then_moves_down_under_right_click(self):
+        ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True), _nudge=mock.Mock())
+        mouse = mock.Mock()
+        input_mock = mock.Mock()
+        clock = iter((0.0, 0.1, 0.2, 1.0))
+
+        with mock.patch("modes.raid.Controller", return_value=mouse), \
+                mock.patch("modes.raid.time.monotonic", side_effect=lambda: next(clock)), \
+                mock.patch("modes.raid.inp", input_mock):
+            input_mock.PAUSE = 0.02
+            self.assertTrue(RaidMode.reset_home_camera(ctx))
+
+        self.assertEqual(mouse.scroll.call_args_list, [mock.call(0, -1), mock.call(0, -1)])
+        input_mock.mouseDown.assert_called_once_with(button="right")
+        self.assertEqual(ctx._nudge.call_args_list, [mock.call(0, 100)] * 20)
+        self.assertEqual(sum(call.args[1] for call in ctx._nudge.call_args_list), 2000)
+        input_mock.mouseUp.assert_called_once_with(button="right")
+        self.assertEqual(input_mock.PAUSE, 0.02)
+
+
+class TestLeavingCombatSearch(unittest.TestCase):
+    def test_search_narrows_and_tracks_after_first_full_screen_match(self):
+        ctx = mock.Mock()
+        ctx.locate_box.side_effect = [(500, 300, 100, 40), (510, 305, 100, 40)]
+        search = mob_farm._LeavingCombatSearch(ctx)
+
+        with mock.patch.object(mob_farm.pyautogui, "size", return_value=(1920, 1080)):
+            self.assertEqual(search.find("leaving_combat.png"), (550, 320))
+            self.assertEqual(search.find("leaving_combat.png"), (560, 325))
+
+        self.assertEqual(ctx.locate_box.call_args_list, [
+            mock.call("leaving_combat.png", region=None),
+            mock.call("leaving_combat.png", region=(400, 200, 300, 240)),
+        ])
+
+    def test_regional_image_search_scales_coordinates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image_path = Path(tmp) / "leaving_combat.png"
+            image_path.write_bytes(b"test")
+            ctx = core.Context({"match_confidence": 0.85})
+            box = types.SimpleNamespace(left=600, top=300, width=80, height=40)
+
+            with mock.patch.object(core, "data_path", return_value=image_path), \
+                    mock.patch.object(core, "SCALE", 2), \
+                    mock.patch.object(core.pyautogui, "locateOnScreen", return_value=box) as locate:
+                found = ctx.locate_box("leaving_combat.png", region=(10, 20, 100, 80))
+
+            self.assertEqual(found, (300, 150, 40, 20))
+            locate.assert_called_once_with(
+                str(image_path), confidence=0.85, grayscale=True, region=(20, 40, 200, 160)
+            )
+
+
+class TestWindowGeometry(unittest.TestCase):
+    class FakeWindow:
+        def __init__(self):
+            self.states = []
+            self.geometries = []
+
+        def state(self, value):
+            self.states.append(value)
+
+        def geometry(self, value):
+            self.geometries.append(value)
+
+    def test_saving_geometry_preserves_other_local_preferences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_path = Path(tmp) / "local.json"
+            local_path.write_text('{"profile": "Peter-PC"}', encoding="utf-8")
+            with mock.patch.object(core, "LOCAL_PATH", local_path):
+                core.save_window_geometry("700x600+30+40", "zoomed")
+                self.assertEqual(core.window_geometry(), "700x600+30+40")
+                self.assertEqual(core.window_state(), "zoomed")
+
+            self.assertEqual(json.loads(local_path.read_text(encoding="utf-8")), {
+                "profile": "Peter-PC",
+                "window_geometry": "700x600+30+40",
+                "window_state": "zoomed",
+            })
+
+    def test_saving_normal_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_path = Path(tmp) / "local.json"
+            with mock.patch.object(core, "LOCAL_PATH", local_path):
+                core.save_window_geometry("700x600+30+40")
+                self.assertEqual(core.window_state(), "normal")
+
+    def test_saving_absolute_bounds_for_docked_window(self):
+        bounds = (-960, 60, 960, 1020)
+        with tempfile.TemporaryDirectory() as tmp:
+            local_path = Path(tmp) / "local.json"
+            with mock.patch.object(core, "LOCAL_PATH", local_path):
+                core.save_window_geometry("600x550+0+0", "normal", bounds)
+                self.assertEqual(core.window_bounds(), bounds)
+
+    def test_invalid_local_json_is_not_overwritten_when_saving_geometry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_path = Path(tmp) / "local.json"
+            local_path.write_text("{invalid", encoding="utf-8")
+            with mock.patch.object(core, "LOCAL_PATH", local_path):
+                with self.assertRaises(json.JSONDecodeError):
+                    core.save_window_geometry("700x600+30+40")
+
+            self.assertEqual(local_path.read_text(encoding="utf-8"), "{invalid")
+
+    def test_saved_geometry_must_fit_the_current_virtual_screen(self):
+        bounds = (-1920, 0, 3840, 1080)
+        self.assertTrue(core.window_geometry_fits_screen("800x600-1500+100", bounds))
+        self.assertTrue(core.window_geometry_fits_screen("600x550+-1559+83", bounds))
+        self.assertEqual(
+            core.window_geometry_for_restore("600x550+-1344+119", bounds),
+            "600x550-2664+119",
+        )
+        self.assertFalse(core.window_geometry_fits_screen("800x600+2000+100", bounds))
+        self.assertFalse(core.window_geometry_fits_screen("400x300+100+100", bounds))
+        self.assertTrue(core.window_bounds_fits_screen((-960, 60, 960, 1020), bounds))
+        self.assertFalse(core.window_bounds_fits_screen((1920, 60, 960, 1020), bounds))
+        self.assertTrue(core.window_bounds_fits_screen((-8, -8, 1936, 1096), (0, 0, 1920, 1080)))
+
+    def test_window_restore_fallback_can_preserve_only_fitting_size(self):
+        screen_size = (1920, 1080)
+        self.assertEqual(core.window_geometry_size("900x700+-1344+119"), (900, 700))
+        self.assertTrue(core.window_size_fits_screen((900, 700), screen_size))
+        self.assertFalse(core.window_size_fits_screen((2200, 700), screen_size))
+        self.assertFalse(core.window_size_fits_screen((500, 300), screen_size))
+
+    def test_invalid_saved_position_keeps_fitting_size_at_default_position(self):
+        root = self.FakeWindow()
+        with mock.patch.object(main, "_virtual_screen_bounds", return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(main, "_default_screen_size", return_value=(1920, 1080)), \
+                mock.patch.object(main, "window_bounds", return_value=(2500, 100, 900, 700)), \
+                mock.patch.object(main, "window_geometry", return_value=None):
+            main._restore_saved_window(root)
+
+        self.assertEqual(root.states, ["normal"])
+        self.assertEqual(root.geometries, ["900x700"])
+
+    def test_invalid_saved_position_resets_size_when_it_cannot_fit(self):
+        root = self.FakeWindow()
+        with mock.patch.object(main, "_virtual_screen_bounds", return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(main, "_default_screen_size", return_value=(1920, 1080)), \
+                mock.patch.object(main, "window_bounds", return_value=(2500, 100, 2200, 700)), \
+                mock.patch.object(main, "window_geometry", return_value=None):
+            main._restore_saved_window(root)
+
+        self.assertEqual(root.states, ["normal"])
+        self.assertEqual(root.geometries, ["600x550"])
 
 
 def _make_synthetic_icon():
@@ -216,6 +753,25 @@ class TestProfilePaths(unittest.TestCase):
                 with mock.patch.object(core, "profile_dir", return_value=None):
                     self.assertEqual(core.route_path("Marines"), shared_route)
 
+    def test_profile_home_can_override_home_for_a_shared_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_route = root / "shared" / "routes" / "Marines" / "Marines.json"
+            profile_root = root / "profiles" / "active"
+            profile_home = profile_root / "routes" / "Marines"
+            shared_route.parent.mkdir(parents=True)
+            shared_route.write_text("[]", encoding="utf-8")
+            profile_home.mkdir(parents=True)
+            home_png, home_json = profile_home / "Marines_home.png", profile_home / "Marines_home.json"
+            home_png.write_bytes(b"home image")
+            home_json.write_text("{}", encoding="utf-8")
+
+            with mock.patch.object(core, "SHARED_DIR", root / "shared"), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_root):
+                self.assertEqual(core.route_path("Marines"), shared_route)
+                self.assertEqual(core.home_paths("Marines"), (home_png, home_json))
+                self.assertEqual(core.home_paths("Marines", saving=True), (home_png, home_json))
+
     def test_identical_copied_profile_config_is_not_marked_as_overridden(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -303,6 +859,25 @@ class TestMobFarmMode(unittest.TestCase):
         self.assertEqual(mob_farm.click_points("new_rec"), [(100, 200, "1"), (300, 400, "2 R")])
         self.assertEqual(mob_farm.click_points("old_rec"), [(150, 250, "1"), (350, 450, "2 R")])
         self.assertEqual(mob_farm.click_points("missing"), [])
+
+    def test_timed_replay_click_points_are_available_for_overlay(self):
+        timed_dir = self.farms_dir / mob_farm.TIMED
+        timed_dir.mkdir()
+        (timed_dir / "timed_rec.json").write_text(json.dumps({
+            "name": "timed_rec",
+            "length": 1.0,
+            "events": [
+                [0.1, "mouse_down", "left", 100, 200],
+                [0.2, "mouse_up", "left", 100, 200],
+                [0.5, "mouse_down", "right", 300, 400],
+                [0.6, "mouse_up", "right", 300, 400],
+            ],
+        }), encoding="utf-8")
+
+        self.assertEqual(
+            mob_farm.click_points("timed_rec", mob_farm.TIMED),
+            [(100, 200, "1"), (300, 400, "2 R")],
+        )
 
     def test_recordings_are_listed_by_mode_without_moving_legacy_files(self):
         self._write_farm("legacy_enemy", {"name": "legacy_enemy", "clicks": [[1, 2, "left"]]})
@@ -419,7 +994,7 @@ class TestMobFarmMode(unittest.TestCase):
 
         mob_scene = self._scene_with_icon()
         ctx = FakeCtx(
-            config={"mob_farm": {"post_click_wait_sec": 0.1, "clear_wait_sec": 5, "combat_timeout_sec": 10}},
+            config={"mob_farm": {"clear_wait_sec": 5, "combat_timeout_sec": 10}},
             option="farm1",
             grab_fn=lambda _r: mob_scene,
             find_fn=fake_find,
@@ -441,8 +1016,36 @@ class TestMobFarmMode(unittest.TestCase):
         self.assertIn("Mob 1/1: clicking x=500, y=500", ctx.logs)
         self.assertIn("Mob 1 down", ctx.logs)
         self.assertIn("Loop 1 done", ctx.logs)
+        self.assertLess(ctx.now, 1005.0)
         # Ensure it didn't prematurely count the initial visible banner as a kill
         self.assertEqual(sum("Mob 1 down" in l for l in ctx.logs), 1)
+
+    def test_post_click_wait_finishes_before_leaving_combat_search(self):
+        self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})
+        search_times = []
+        click_times = []
+        ctx = FakeCtx(
+            config={"mob_farm": {"enemy_check": False, "post_click_wait_sec": 3}},
+            option="farm1",
+            find_fn=lambda _image: search_times.append(ctx.now) or (
+                None if len(search_times) == 1 else (10, 10)
+            ),
+        )
+        original_log = ctx.log
+
+        def log_and_stop(msg):
+            original_log(msg)
+            if msg.startswith("Mob 1/1: clicking"):
+                click_times.append(ctx.now)
+            elif msg == "Loop 1 done":
+                ctx.stopped = True
+
+        ctx.log = log_and_stop
+        with mock.patch("modes.mob_farm.time.time", side_effect=lambda: ctx.now):
+            mob_farm.MobFarmMode().play(ctx)
+
+        self.assertEqual(len(search_times), 2)
+        self.assertGreaterEqual(search_times[0] - click_times[0], 3)
 
     def test_mob_respawns_after_a_few_checks(self):
         self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})
@@ -457,7 +1060,7 @@ class TestMobFarmMode(unittest.TestCase):
             return None if find_calls == 1 else (10, 10)
 
         ctx = FakeCtx(
-            config={"mob_farm": {"post_click_wait_sec": 0, "respawn_wait_sec": 10}},
+            config={"mob_farm": {"respawn_wait_sec": 10}},
             option="farm1",
             grab_fn=lambda _r: next(grabs, mob_scene),
             find_fn=fake_find,
@@ -482,6 +1085,55 @@ class TestMobFarmMode(unittest.TestCase):
         self.assertIn("Mob 1/1: clicking x=500, y=500", ctx.logs)
         self.assertIn("Loop 1 done", ctx.logs)
 
+    def test_respawn_checks_have_no_one_second_wait_and_log_once(self):
+        ctx = FakeCtx()
+        matcher = mock.Mock()
+        matcher.find.side_effect = [(0.4, None), (0.8, (10, 10))]
+        mode = mob_farm.MobFarmMode()
+        settings = {
+            "respawn_wait_sec": 5,
+            "hover_settle_sec": 0.1,
+            "enemy_search_radius": 200,
+        }
+
+        with mock.patch.object(mode, "_move"), \
+                mock.patch("modes.mob_farm.time.time", side_effect=lambda: ctx.now):
+            found = mode._wait_for_mob(ctx, matcher, 500, 500, settings, 1, 1)
+
+        self.assertTrue(found)
+        self.assertEqual(ctx.sleeps, [0.1, 0.1])
+        self.assertEqual(sum("waiting for respawn" in log for log in ctx.logs), 1)
+
+    def test_respawn_search_does_not_start_checks_after_timeout(self):
+        ctx = FakeCtx()
+        matcher = mock.Mock()
+        matcher.find.return_value = (0.4, None)
+        mode = mob_farm.MobFarmMode()
+        settings = {
+            "respawn_wait_sec": 1,
+            "hover_settle_sec": 0.1,
+            "enemy_search_radius": 200,
+        }
+
+        def move_then_advance_time(*_args):
+            ctx.now += 0.6
+
+        with mock.patch.object(mode, "_move", side_effect=move_then_advance_time), \
+                mock.patch("modes.mob_farm.time.time", side_effect=lambda: ctx.now):
+            found = mode._wait_for_mob(ctx, matcher, 500, 500, settings, 1, 1)
+
+        self.assertFalse(found)
+        matcher.find.assert_called_once()
+
+    def test_leaving_combat_search_polls_after_a_tenth_second(self):
+        ctx = FakeCtx(find_fn=lambda _image: None if len(ctx.sleeps) == 0 else (10, 10))
+
+        with mock.patch("modes.mob_farm.time.time", side_effect=lambda: ctx.now):
+            found = mob_farm.MobFarmMode._wait_for(ctx, "leaving_combat.png", True, 1)
+
+        self.assertTrue(found)
+        self.assertEqual(ctx.sleeps, [0.1])
+
     def test_mob_never_respawns_is_skipped(self):
         self._write_farm("farm2", {"name": "farm2", "clicks": [[400, 400, "left"], [800, 600, "left"]]})
         empty_scene = self._scene_without_icon()
@@ -499,7 +1151,7 @@ class TestMobFarmMode(unittest.TestCase):
             return None if find_calls == 1 else (10, 10)
 
         ctx = FakeCtx(
-            config={"mob_farm": {"post_click_wait_sec": 0, "respawn_wait_sec": 2}},
+            config={"mob_farm": {"respawn_wait_sec": 2}},
             option="farm2",
             grab_fn=grab_by_region,
             find_fn=fake_find,
@@ -526,14 +1178,15 @@ class TestMobFarmMode(unittest.TestCase):
         self._write_farm("farm1", {"name": "farm1", "clicks": [[500, 500, "left"]]})
         find_seq = iter([None, (10, 10)])
         ctx = FakeCtx(
-            config={"mob_farm": {"post_click_wait_sec": 0}},
+            config={},
             option="farm1",
             find_fn=lambda _img: next(find_seq, (10, 10)),
         )
         orig_log = ctx.log
         ctx.log = lambda msg: (orig_log(msg), setattr(ctx, "stopped", True) if "Loop 1 done" in msg else None)
 
-        with mock.patch("modes.mob_farm.time.time", side_effect=lambda: ctx.now):
+        with mock.patch.object(mob_farm, "attack_icon_paths", return_value=[]), \
+                mock.patch("modes.mob_farm.time.time", side_effect=lambda: ctx.now):
             mob_farm.MobFarmMode().play(ctx)
 
         self.assertTrue(any("Enemy check off" in l for l in ctx.logs))

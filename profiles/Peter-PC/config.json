@@ -1,13 +1,12 @@
 {
   "match_confidence": 0.85,
-  "raid": {
-    "cards": {
-      "priority": [
-        "Elemental Fury",
-        "Steady Footing",
-        "Shackles"
-      ],
-      "fallback": "left"
-    }
-  }
+  "afk": {
+    "rate_value": 11.0,
+    "location_mode": "fixed",
+    "location": [
+      984,
+      958
+    ]
+  },
+  "always_on_top": false
 }

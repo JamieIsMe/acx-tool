@@ -21,18 +21,41 @@ TARGETED = "targeted"
 LEGACY_TARGETED = "enemy"
 MIN_ATTACK_ICON_SCORE = 0.7
 
+
+class _LeavingCombatSearch:
+    """Find the banner full-screen once, then track it inside a padded local region."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.region = None
+
+    def find(self, image_name):
+        box = self.ctx.locate_box(image_name, region=self.region)
+        if box is None:
+            return None
+
+        x, y, width, height = box
+        screen_width, screen_height = pyautogui.size()
+        padding = 100
+        left, top = max(0, x - padding), max(0, y - padding)
+        right = min(screen_width, x + width + padding)
+        bottom = min(screen_height, y + height + padding)
+        self.region = (left, top, right - left, bottom - top)
+        return x + width // 2, y + height // 2
+
+
 DEFAULTS = {
     "image": "leaving_combat.png",   # appears when the champions have killed the mob
     "combat_timeout_sec": 30,        # give up waiting for a kill after this long and move on
-    "clear_wait_sec": 6,             # after post_click_wait_sec, wait up to this long for the previous banner to go
+    "clear_wait_sec": 6,             # wait for the previous banner to disappear before watching for a new one
     "after_kill_delay_sec": 0.5,     # pause after the image appears, before the next click
-    "post_click_wait_sec": 4,        # pause right after clicking so the previous kill's ~3.5s banner clears
+    "post_click_wait_sec": 3,        # let the previous combat banner clear before checking for another kill
     "enemy_check": True,             # hover each mob spot and look for enemy_image before clicking
     "enemy_image": "attack_icons/attack.png",
     "enemy_search_radius": 200,
     "enemy_min_score": MIN_ATTACK_ICON_SCORE,
-    "respawn_wait_sec": 30,
-    "hover_settle_sec": 0.25,
+    "respawn_wait_sec": 1,
+    "hover_settle_sec": 0.1,
 }
 
 SPECIAL = {
@@ -317,6 +340,7 @@ class MobFarmMode(Mode):
             ctx.log(f"Error: images/{image} is missing. Crop it from a screenshot of the 'leaving combat' text.")
             return
         matcher = self._load_enemy_matcher(ctx, s)
+        leaving_combat_search = _LeavingCombatSearch(ctx)
         clicks = data["clicks"]
         ctx.log(f"Playing '{name}' on a loop: {len(clicks)} mob{'s' if len(clicks) != 1 else ''}, "
                 f"moving on when {image} appears.")
@@ -331,14 +355,16 @@ class MobFarmMode(Mode):
                     continue
                 ctx.log(f"Mob {i}/{len(clicks)}: clicking x={x}, y={y}")
                 self._click(ctx, x, y, button)
-                if s["post_click_wait_sec"] > 0 and not ctx.sleep(s["post_click_wait_sec"], exact=True):
+                if not ctx.sleep(s["post_click_wait_sec"], exact=True):
                     break
-                if not self._wait_for(ctx, image, present=False, timeout=s["clear_wait_sec"]):
+                if not self._wait_for(
+                        ctx, image, present=False, timeout=s["clear_wait_sec"], locator=leaving_combat_search):
                     if ctx.stopped:
                         break
                     ctx.log(f"WARNING: {image} still visible after {s['clear_wait_sec']}s; moving on to the next mob")
                     continue
-                if self._wait_for(ctx, image, present=True, timeout=s["combat_timeout_sec"]):
+                if self._wait_for(
+                        ctx, image, present=True, timeout=s["combat_timeout_sec"], locator=leaving_combat_search):
                     ctx.log(f"Mob {i} down")
                     ctx.sleep(s["after_kill_delay_sec"])
                 elif not ctx.stopped:
@@ -368,9 +394,13 @@ class MobFarmMode(Mode):
         end = time.time() + s["respawn_wait_sec"]
         logged = False
         while not ctx.stopped:
+            if time.time() >= end:
+                break
             self._move(ctx, x, y)
             if s["hover_settle_sec"] > 0 and not ctx.sleep(s["hover_settle_sec"], exact=True):
                 return False
+            if time.time() >= end:
+                break
             gray = ctx.grab(search_region(x, y, s["enemy_search_radius"]))
             score, box = matcher.find(gray)
             if box is not None:
@@ -378,21 +408,22 @@ class MobFarmMode(Mode):
             if not logged:
                 ctx.log(f"Mob {idx}/{total}: waiting for respawn (score {score:.2f})")
                 logged = True
-            if time.time() >= end or not ctx.sleep(1.0, exact=True):
+            if time.time() >= end:
                 break
         if not ctx.stopped:
             ctx.log(f"WARNING: Mob {idx}/{total} didn't respawn within {s['respawn_wait_sec']}s; skipping")
         return False
 
     @staticmethod
-    def _wait_for(ctx, image, present, timeout):
+    def _wait_for(ctx, image, present, timeout, locator=None):
         """Wait until the image is on screen (present=True) or gone (present=False).
         Returns True if that happened in time, False on timeout or stop."""
         end = time.time() + timeout
         while not ctx.stopped:
-            if (ctx.find(image) is not None) == present:
+            find = locator.find if locator is not None else ctx.find
+            if (find(image) is not None) == present:
                 return True
-            if time.time() >= end or not ctx.sleep(0.3, exact=True):
+            if time.time() >= end or not ctx.sleep(0.1, exact=True):
                 return False
         return False
 
@@ -408,7 +439,6 @@ class MobFarmMode(Mode):
         inp.moveTo(x, y)
         ctx._nudge(1, 0)
         ctx._nudge(-1, 0)
-        ctx.sleep(0.05, exact=True)
 
     # ---- older timed recordings (key presses + clicks with timing) ------------------------
     @staticmethod
