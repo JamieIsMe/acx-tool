@@ -35,7 +35,7 @@ DEFAULT_WINDOW_GEOMETRY = "600x600"
 # Settings shown by default; "Show all" displays every config value.
 # Image file names are left to the Images tab; the rest is fine-tuning most people never need.
 COMMON_SETTINGS = {
-    ("stop_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",),
+    ("stop_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",), ("debug_images",),
     ("afk", "extra_key"),
     ("raid", "reuse_first_stage"), ("raid", "auto_attack", "key"),
     ("raid", "fight", "max_seconds"), ("raid", "fight", "stall_seconds"), ("raid", "fight", "boss_spawn_wait_sec"),
@@ -386,8 +386,11 @@ class App:
 
         status = tk.Frame(row, bg=C["bg"])
         status.pack(side="right")
-        self.raids_lbl = tk.Label(status, text="", bg=C["bg"], fg=C["green"], font=f(10, "bold"))
-        self.raids_lbl.pack(side="right", padx=(12, 0))
+        counts = tk.Frame(status, bg=C["bg"])
+        counts.pack(side="right", padx=(12, 0))
+        self.failed_lbl = tk.Label(counts, text="", bg=C["bg"], fg=C["red"], font=f(10, "bold"))
+        self.completed_lbl = tk.Label(counts, text="", bg=C["bg"], fg=C["green"], font=f(10, "bold"))
+        self.completed_lbl.pack(side="left")
         self.status_lbl = tk.Label(status, text="Idle", bg=C["bg"], fg=C["muted"], font=f(10, "bold"))
         self.status_lbl.pack(side="right")
         self.dot = tk.Label(status, text="●", bg=C["bg"], fg=C["faint"], font=f(11))
@@ -1284,7 +1287,9 @@ class App:
         self.ctx.action = action
         self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
         start_delay = self.ctx.config.get("start_delay", 5)
-        self.raids_lbl.config(text="")
+        self.completed_lbl.config(text="")
+        self.failed_lbl.config(text="")
+        self.failed_lbl.pack_forget()
         self._set_running_ui(True)
         self.countdown_until = time.time() + start_delay
         self.log(f"Starting {mode_cls.name}" + (f" {action.lower()}" if action else "") +
@@ -1361,7 +1366,9 @@ class App:
         stamp, msg = (m.group(1), m.group(2)) if m else (time.strftime("%H:%M:%S"), line)
         if tag is None:
             low = msg.lower()
-            if any(k in low for k in ("raids completed", "confirmed retry", "saved ", "loop ")):
+            if "failed raid" in low:
+                tag = "bad"
+            elif any(k in low for k in ("raids completed", "confirmed retry", "saved ", "loop ")):
                 tag = "good"
             elif any(k in low for k in ("stopped:", "error", "gave up", "couldn't")):
                 tag = "bad"
@@ -1374,10 +1381,20 @@ class App:
         self.text.config(state="disabled")
         loop = re.search(r"Loop (\d+) done", msg)
         if loop:
-            self.raids_lbl.config(text=f"✓ {loop.group(1)} loop{'s' if loop.group(1) != '1' else ''}")
-        done = re.search(r"Raids completed: (\d+)", msg)
+            self.completed_lbl.config(
+                text=f"✓ {loop.group(1)} loop{'s' if loop.group(1) != '1' else ''}"
+            )
+        done = re.search(r"Raids completed: (\d+); raids failed: (\d+)", msg)
         if done:
-            self.raids_lbl.config(text=f"✓ {done.group(1)} raid{'s' if done.group(1) != '1' else ''}")
+            completed, failed = done.groups()
+            self.completed_lbl.config(text=f"✓ {completed} completed")
+            if int(failed) > 0:
+                self.failed_lbl.config(text=f"✗ {failed} failed")
+                if not self.failed_lbl.winfo_manager():
+                    self.failed_lbl.pack(side="left", padx=(8, 0))
+            else:
+                self.failed_lbl.config(text="")
+                self.failed_lbl.pack_forget()
 
     def _clear_log(self):
         self.text.config(state="normal")

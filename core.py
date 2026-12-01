@@ -971,13 +971,16 @@ class Homing:
             if abs(m["x"]) < c["tolerance_x"] and abs(depth) < c["tolerance_s"]:
                 confirmations += 1
                 if confirmations >= 2:
-                    debug_dir = ROOT / "tests"
-                    debug_dir.mkdir(parents=True, exist_ok=True)
-                    debug_path = debug_dir / "debug_home.png"
-                    pyautogui.screenshot().save(debug_path)
+                    debug_path = None
+                    if getattr(self.ctx, "config", {}).get("debug_images", False):
+                        debug_dir = ROOT / "tests"
+                        debug_dir.mkdir(parents=True, exist_ok=True)
+                        debug_path = debug_dir / "debug_home.png"
+                        pyautogui.screenshot().save(debug_path)
+                    saved = f", saved {debug_path.name}" if debug_path else ""
                     self.ctx.log(
                         f"Home confirmed ({move - 1} moves, {time.time() - start:.1f}s); "
-                        f"x={m['x']:+.4f}, {depth_name}={depth:+.4f}, saved {debug_path.name}"
+                        f"x={m['x']:+.4f}, {depth_name}={depth:+.4f}{saved}"
                     )
                     return True
                 self.ctx.sleep(c["settle_sec"], exact=True)

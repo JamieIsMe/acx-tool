@@ -100,10 +100,13 @@ class RaidMode(Mode):
             maps = {ctx.option: maps.get(ctx.option, {"route": ctx.option, "select_image": None})}
         self.hud = HUD(ctx)
         self.raids = 0
+        self.failed_raids = 0
         self._auto_checked = 0.0
         self._auto_last = "unchecked"
         self._auto_box = None
         self.in_boss_stage = self.boss_seen = self.boss_dead = False
+        self.boss_room_reached = self.route_completed = False
+        self.in_boss_fight = False
         current = ctx.option if ctx.option in maps else None
         if current is None:
             recorded = [n for n, m in maps.items() if route_path(m["route"]).is_file()]
@@ -146,7 +149,7 @@ class RaidMode(Mode):
             else:
                 state = self.recover(ctx, img)
 
-        ctx.log(f"Raid mode stopped. Raids this session: {self.raids}")
+        ctx.log(f"Raid mode stopped. Raids completed: {self.raids}; raids failed: {self.failed_raids}")
 
     def run_home_action(self, ctx, settings):
         route = settings["maps"].get(ctx.option, {"route": ctx.option})["route"]
@@ -212,6 +215,8 @@ class RaidMode(Mode):
         start, stop_no = time.time(), 0
         self.card_picked = False
         self.in_boss_stage = self.boss_seen = self.boss_dead = False
+        self.boss_room_reached = self.route_completed = False
+        self.in_boss_fight = False
         stages_seen = 0
         floor_number = 1
         cards = s["cards"]
@@ -286,8 +291,19 @@ class RaidMode(Mode):
                 ctx.log(f"Fight stop {stop_no}/{stops}")
                 upcoming = [k for k, d in segments[idx + 1:] if k != "walk" or d]
                 return_home = not (self.in_boss_stage or upcoming[:1] == ["stage"])
-                result = self.fight(ctx, s["fight"], return_home=return_home)
+                final_boss_stop = self.in_boss_stage and not upcoming
+                if final_boss_stop:
+                    self.boss_room_reached = True
+                    self.boss_seen = self.boss_dead = False
+                    self.in_boss_fight = True
+                try:
+                    result = self.fight(ctx, s["fight"], return_home=return_home)
+                finally:
+                    if final_boss_stop:
+                        self.in_boss_fight = False
                 if result:
+                    if final_boss_stop and self.boss_dead:
+                        self.route_completed = True
                     return result
                 if not self.in_boss_stage:
                     floor_number += 1
@@ -295,6 +311,12 @@ class RaidMode(Mode):
                     if self.pick_card(ctx, s):
                         self.wait_for_stage(ctx, s, img)
 
+        if ctx.stopped:
+            return None
+        self.route_completed = True
+        if self.boss_room_reached and self.boss_dead:
+            ctx.log("Route done; boss defeated")
+            return "END"
         ctx.log("Route done; fighting the boss")
         return self.fight_until_results(ctx, s, img, start)
 
@@ -333,13 +355,14 @@ class RaidMode(Mode):
         blue = ((hsv[..., 0] > 85) & (hsv[..., 0] < 115) & (hsv[..., 1] > 120) & (hsv[..., 2] > 150))
         glow = float(blue[ring].mean())
         info = f"match {score:.2f}, sword brightness {sword:.0f}, ring glow {glow:.2f}"
-        try:
-            from PIL import Image
-            debug_dir = ROOT / "tests"
-            debug_dir.mkdir(parents=True, exist_ok=True)
-            Image.fromarray(rgb).save(debug_dir / "debug_auto.png")
-        except Exception as exc:
-            ctx.log(f"Couldn't save auto-attack debug image: {exc}")
+        if getattr(ctx, "config", {}).get("debug_images", False):
+            try:
+                from PIL import Image
+                debug_dir = ROOT / "tests"
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(rgb).save(debug_dir / "debug_auto.png")
+            except Exception as exc:
+                ctx.log(f"Couldn't save auto-attack debug image: {exc}")
 
         # Sanity check: the real sword is never this dark (off ~140, on ~255).
         if sword < a.get("min_sword_brightness", 110):
@@ -502,32 +525,38 @@ class RaidMode(Mode):
 
     def fight_until_results(self, ctx, s, img, start=None):
         start = start or time.time()
-        if getattr(self, "boss_dead", False):
-            ctx.log("Boss already defeated")
-            return "END"
         if self.hud.enemies_region is None and not self.hud.setup():
             ctx.log("Can't see the raid HUD")
             return "RECOVER"
         self.in_boss_stage = True  # route finished: whatever is left is the boss
-        self.boss_seen = getattr(self, "boss_seen", False)
+        self.boss_room_reached = True
+        self.boss_seen = False
+        self.boss_dead = False
+        self.in_boss_fight = True
         deadline = start + s.get("raid_timeout_sec", 900)
         ctx.log("Boss phase: fighting until the boss is defeated")
         last_note = time.time()
-        while not ctx.stopped and time.time() < deadline:
-            if time.time() - last_note > 20:
-                ctx.log(f"Boss phase: still fighting ({time.time() - start:.0f}s into raid)")
-                last_note = time.time()
-            c = s["cards"]
-            if ctx.locate_box(c["title_image"]) or ctx.find(c.get("confirm_image")):
-                if self.wait_for_stage(ctx, s, img) == "END":
+        try:
+            while not ctx.stopped and time.time() < deadline:
+                if time.time() - last_note > 20:
+                    ctx.log(f"Boss phase: still fighting ({time.time() - start:.0f}s into raid)")
+                    last_note = time.time()
+                c = s["cards"]
+                if ctx.locate_box(c["title_image"]) or ctx.find(c.get("confirm_image")):
+                    if self.wait_for_stage(ctx, s, img) == "END":
+                        return "END"
+                r = self.fight(ctx, s["fight"], return_home=False)
+                if r == "END":
+                    if self.boss_dead:
+                        ctx.log(f"Boss defeated after {time.time() - start:.0f}s")
+                    else:
+                        ctx.log(f"Raid loss screen detected after {time.time() - start:.0f}s")
                     return "END"
-            r = self.fight(ctx, s["fight"], return_home=False, end_check=lambda: self.raid_over(ctx, img, quick=True))
-            if r == "END":
-                ctx.log(f"Raid end screen detected after {time.time() - start:.0f}s")
-                return "END"
-            if r:
-                return r
-            ctx.sleep(1.0)
+                if r:
+                    return r
+                ctx.sleep(1.0)
+        finally:
+            self.in_boss_fight = False
         if not ctx.stopped:
             ctx.log("Raid timed out")
         return "RECOVER"
@@ -572,15 +601,17 @@ class RaidMode(Mode):
 
         while not ctx.stopped:
             now = time.time()
-            if end_check and end_check():
-                result = "END"
-                break
-            if now - last_raid_end_check >= 5 and raid_s.get("images"):
-                last_raid_end_check = now
-                if self.raid_over(ctx, raid_s["images"]):
-                    ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
+            boss_fight = getattr(self, "in_boss_fight", False)
+            if not boss_fight:
+                if end_check and end_check():
                     result = "END"
                     break
+                if now - last_raid_end_check >= 5 and raid_s.get("images"):
+                    last_raid_end_check = now
+                    if self.raid_over(ctx, raid_s["images"]):
+                        ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
+                        result = "END"
+                        break
             cards_cfg = self.settings(ctx)["cards"]
             if end_check and (ctx.find(cards_cfg["title_image"]) or ctx.find(cards_cfg.get("confirm_image"))):
                 break  # card menu / Next Stage: let the caller handle it
@@ -588,28 +619,38 @@ class RaidMode(Mode):
                 ctx.log("WARNING: fight stop timed out before confirming the room clear.")
                 result = "TIMEOUT"
                 break
-            if now - self._auto_checked > raid_s.get("auto_attack", {}).get("check_every_sec", 10):
+            if not boss_fight and now - self._auto_checked > raid_s.get("auto_attack", {}).get("check_every_sec", 10):
                 self.ensure_auto_attack(ctx, raid_s)
             cur = hud.enemies_img()
             zero = hud.enemies_zero(cur)
-            if self.in_boss_stage and not zero:
+            if boss_fight and not zero:
                 self.boss_seen = True  # the boss (or its adds) is on the counter
-            if now - start > f["min_seconds"] and zero:
-                if self.in_boss_stage:
-                    # 0 before the boss has appeared isn't a win: wait for it to show up first
-                    if self.boss_seen or now - start > f.get("boss_spawn_wait_sec", 20):
-                        self.boss_dead = True
-                        ctx.log(f"Enemies counter is 0: boss defeated ({now - start:.0f}s)")
-                        result = "END" if end_check else None
+            boss_counter_waiting = boss_fight and now - start > f["min_seconds"] and zero
+            if boss_counter_waiting and self.boss_seen:
+                self.boss_dead = True
+                ctx.log(f"Enemies counter is 0: boss defeated ({now - start:.0f}s)")
+                result = "END"
+                break
+            if boss_counter_waiting:
+                last_change = now
+
+            if boss_fight:
+                if now - last_raid_end_check >= 5 and raid_s.get("images"):
+                    last_raid_end_check = now
+                    if self.raid_failed(ctx, raid_s["images"]):
+                        ctx.log("Raid loss screen detected during boss fight; handing off to retry handling.")
+                        result = "END"
                         break
-                    last_change = now
-                else:
-                    self.move_mouse_to_side()
-                    ctx.log(f"Room clear: all enemies defeated ({now - start:.0f}s)")
-                    break
-            elif hud.changed(prev, cur):
+                if now - self._auto_checked > raid_s.get("auto_attack", {}).get("check_every_sec", 10):
+                    self.ensure_auto_attack(ctx, raid_s)
+
+            if not boss_fight and now - start > f["min_seconds"] and zero:
+                self.move_mouse_to_side()
+                ctx.log(f"Room clear: all enemies defeated ({now - start:.0f}s)")
+                break
+            elif not boss_counter_waiting and hud.changed(prev, cur):
                 prev, last_change = cur, now  # a kill (or spawn) happened
-            elif now - last_change > f["stall_seconds"]:
+            elif not boss_counter_waiting and now - last_change > f["stall_seconds"]:
                 if si >= len(pattern):
                     ctx.log("WARNING: enemies counter didn't change after a full search; stopping to avoid wandering.")
                     result = "NO_PROGRESS"
@@ -621,7 +662,7 @@ class RaidMode(Mode):
                 last_change = now + secs - f["stall_seconds"] + f["search_pause_sec"]
             ctx.sleep(0.3, exact=True)
 
-        if return_home and moves:
+        if return_home and moves and result != "END":
             self.walk_back(ctx, moves)
         return result
 
@@ -638,11 +679,15 @@ class RaidMode(Mode):
 
     # ---- end of raid -------------------------------------------------------
     def raid_over(self, ctx, img, quick=False):
-        """True once the boss is beaten: the Results button (or the screens after it) is showing."""
+        """True when a Results screen or a retry/loss screen is showing."""
         if ctx.find(img["results_button"]) or ctx.find(img["items_obtained"]):
             return True
         if quick:
             return False
+        return self.raid_failed(ctx, img)
+
+    def raid_failed(self, ctx, img):
+        """True only when a Retry/loss screen is visible."""
         return bool(self._yellow_retry(ctx, img) or self._green_retry(ctx, img)
                     or ctx.locate_multiscale([img["retry_title"]])[1])
 
@@ -665,10 +710,17 @@ class RaidMode(Mode):
         return False
 
     def end_sequence(self, ctx, s, img):
-        """Handle either a win or loss: open Results if needed, then click through Retry."""
+        """Handle Retry screens; count a win only when the boss was confirmed defeated."""
         e = s["end"]
         ctx.log("Raid ended: handling Results/Retry")
+        won = (
+            getattr(self, "boss_room_reached", False)
+            and getattr(self, "route_completed", False)
+            and getattr(self, "boss_dead", False)
+        )
         self.in_boss_stage = self.boss_seen = self.boss_dead = False  # fresh for the next raid
+        self.boss_room_reached = self.route_completed = False
+        self.in_boss_fight = False
         self.hud.enemies_region = None
         start = time.time()
 
@@ -677,8 +729,16 @@ class RaidMode(Mode):
             pt = self._green_retry(ctx, img)
             if pt:
                 if self._click_until(ctx, pt, lambda: not self._green_retry(ctx, img), "green Retry"):
-                    self.raids += 1
-                    ctx.log(f"Confirmed Retry. Raids completed: {self.raids}")
+                    if won:
+                        self.raids += 1
+                        outcome = "completed raid"
+                    else:
+                        self.failed_raids += 1
+                        outcome = "failed raid"
+                    ctx.log(
+                        f"Confirmed Retry after {outcome}. Raids completed: {self.raids}; "
+                        f"raids failed: {self.failed_raids}"
+                    )
                     return "WAIT"
                 continue
             # 2. Yellow Retry in the Results menu

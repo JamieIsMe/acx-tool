@@ -50,9 +50,12 @@ def main():
     else:
         print(f"NOT FOUND in region {region} — best score: {score:.3f} (min {min_score})")
 
-    out = ROOT / "tests" / "debug_icon.png"
-    cv2.imwrite(str(out), bgr)
-    print(f"Saved {out}")
+    if cfg.get("debug_images", False):
+        out = ROOT / "tests" / "debug_icon.png"
+        cv2.imwrite(str(out), bgr)
+        print(f"Saved {out}")
+    else:
+        print("Image debugging is disabled; the diagnostic image was not saved.")
 
 
 if __name__ == "__main__":

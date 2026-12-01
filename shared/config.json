@@ -5,6 +5,7 @@
   "stop_hotkey": "f8",
   "start_delay": 5,
   "always_on_top": true,
+  "debug_images": false,
   "afk": {
     "rate_unit": "cps",
     "rate_value": 1,
