@@ -264,8 +264,10 @@ class RaidMode(Mode):
                 entering_boss = stages_seen == stages
                 if entering_boss:  # this was the change into the boss stage
                     self.in_boss_stage, self.boss_seen = True, False
-                    ctx.log("Boss stage")
+                    ctx.log("Boss stage; continuing without camera setup or homing.")
                 floor_number = 1
+                if entering_boss:
+                    continue
                 ctx.log("Preparing camera view for the new stage")
                 if not self.ensure_auto_attack(ctx, s, enabled=False):
                     ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
@@ -274,13 +276,7 @@ class RaidMode(Mode):
                     if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
                         return "AUTO_ATTACK_ERROR"
                     return None
-                if entering_boss:
-                    if homing.load(home_name, boss=True):
-                        ctx.log("Walking to the boss home")
-                        homing.go_home()
-                    else:
-                        ctx.log("No boss-specific home saved; continuing from the boss spawn.")
-                elif has_home:
+                if has_home:
                     ctx.log("Walking home")
                     homing.go_home()
                 if not self.ensure_auto_attack(ctx, s):

@@ -133,7 +133,8 @@ A raid is **Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss*
    "Stage change #N marked". F7 does the same by hand if it's ever missed. Leave the keys alone after
    Next Stage: for Stages 2 and 3 the tool walks you home again, then says **Go!** The boss stage
    always spawns you in the same place, so there's no homing there.
-6. Repeat for each stage. In the boss room press **F6**, then **F8** to save the route in its profile folder.
+6. Repeat for each stage. Once the boss stage is confirmed, record your movement normally; press **F6** once
+   at the end to save the complete route in your profile folder.
 
 All stages share the same 4 rooms, so by default (`raid.reuse_first_stage`) Raid mode replays your
 **Stage 1** path for all three stages and only uses the boss part from the end of the recording. You still

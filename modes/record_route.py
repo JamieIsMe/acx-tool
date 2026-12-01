@@ -4,8 +4,8 @@ Raids spawn you at random spots, so routes start from a "home" spot you choose. 
 press Start: the tool saves a picture of the view (routes/<Map>/<Map>_home.png) and takes a few short steps
 to learn how the view moves (routes/<Map>/<Map>_home.json). With reuse_first_stage enabled, you record
 Stage 1 and the boss; the tool advances through Stages 2 and 3, homing and replaying Stage 1's inputs.
-At the boss, walk to your desired home spot and press F6 to capture it; record the boss route after that
-and press F6 again to save. With reuse_first_stage disabled, you play every stage yourself and the tool homes between them.
+When the boss stage is confirmed, record your movement normally; press F6 once to save the route.
+With reuse_first_stage disabled, you play every stage yourself and the tool homes between them.
 Keep your hands off the keyboard during homing and automatic playback.
 
 Controls while recording:
@@ -16,8 +16,7 @@ Controls while recording:
   F7               -> "next stage" marker. Usually NOT needed: when the recorder sees the
                       Next Stage button, it adds this marker automatically at your next move.
   F8 / Stop        -> finish and save to profiles/<name>/routes/<Option>/<Option>.json
-  First boss F6    -> zoom out, pan, and capture/calibrate the boss home
-  Final boss F6    -> save the route
+  Boss-stage F6    -> save the route
 """
 
 import json
@@ -62,8 +61,7 @@ class RecordRouteMode(Mode):
         events, held = [], set()
         st = {"start": None, "offset": 0.0, "paused_at": None, "stage_pending": False, "cooldown": 0.0,
               "auto": False, "old_room": None, "pending_since": 0.0, "finish_requested": False,
-              "boss_event_start": None, "boss_home_captured": False, "fight_watch": False,
-              "fight_saw_enemies": False, "fight_number": 0, "last_fight_check": 0.0}
+              "fight_watch": False, "fight_saw_enemies": False, "fight_number": 0, "last_fight_check": 0.0}
         raid_cfg = ctx.config["raid"]
         next_stage_img = raid_cfg["cards"].get("confirm_image")
         card_title_img = raid_cfg["cards"].get("title_image")
@@ -92,8 +90,6 @@ class RecordRouteMode(Mode):
             if force or not events or events[-1][1] != "stage":
                 events.append([round(now_t(), 3), "stage"])
                 ctx.log(f"Stage change #{sum(e[1] == 'stage' for e in events)} marked")
-                if sum(e[1] == "stage" for e in events) == stages_per_raid:
-                    st["boss_event_start"] = len(events)
             st["fight_watch"] = False
             st["stage_pending"] = False
             st["cooldown"] = time.time() + 15  # the button can linger briefly; don't mark twice
@@ -140,7 +136,7 @@ class RecordRouteMode(Mode):
                     return False
                 add_stage_marker(force=True)
 
-            ctx.log("Boss stage loaded. Walk to the desired boss home spot and press F6 to capture it.")
+            ctx.log("Boss stage confirmed. Record your movement; press F6 once at the end to save the route.")
             return True
 
         def on_press(key):
@@ -154,41 +150,6 @@ class RecordRouteMode(Mode):
                 if marker == "stage":
                     add_stage_marker()
                     st["paused_at"] = st["paused_at"] or time.time()
-                    return
-                if (sum(e[1] == "stage" for e in events) >= stages_per_raid
-                        and not st["boss_home_captured"]):
-                    if st["boss_event_start"] is not None:
-                        del events[st["boss_event_start"]:]
-                    held.clear()
-                    st["paused_at"] = st["paused_at"] or time.time()
-                    ctx.log("Capturing boss arena home; keep your hands off the keyboard.")
-                    st["auto"] = True
-                    attack_restore_attempted = False
-                    try:
-                        if not raid.ensure_auto_attack(ctx, raid_cfg, enabled=False):
-                            ctx.log("Cannot confirm auto-attack is off; boss home was not captured.")
-                            return
-                        if not homing.prepare_view():
-                            ctx.log("Boss camera setup failed. Press F6 to retry.")
-                            return
-                        if not homing.capture(map_name, boss=True):
-                            ctx.log("Boss home capture failed. Move to a clearer spot and press F6 to retry.")
-                            return
-                        if not homing.go_home():
-                            ctx.log("Boss home was saved, but homing back to it failed. Press F6 to retry.")
-                            return
-                        attack_restore_attempted = True
-                        if not raid.ensure_auto_attack(ctx, raid_cfg):
-                            ctx.log("Boss home was saved, but auto-attack could not be confirmed on.")
-                            return
-                        st["boss_home_captured"] = True
-                        ctx.log(f"Boss home saved ({home_paths(map_name, saving=True, boss=True)[0].name}). "
-                                "Record the boss route now; press F6 again at the final checkpoint to save.")
-                    finally:
-                        st["auto"] = False
-                        if not ctx.stopped and not attack_restore_attempted:
-                            if not raid.ensure_auto_attack(ctx, raid_cfg):
-                                ctx.log("Could not confirm auto-attack is on after the boss home attempt.")
                     return
                 for h in list(held):  # release anything held so playback stops cleanly
                     events.append([round(now_t(), 3), "up", h])
@@ -205,7 +166,7 @@ class RecordRouteMode(Mode):
                         ctx.log("Cannot monitor this fight stop: raid HUD wasn't found.")
                     if sum(e[1] == "stage" for e in events) >= stages_per_raid:
                         st["finish_requested"] = True
-                        ctx.log("Boss checkpoint recorded; saving the route.")
+                        ctx.log("Boss route recorded; saving the route.")
                         return False
                 else:
                     ctx.log("Next-stage marker added")
@@ -247,13 +208,12 @@ class RecordRouteMode(Mode):
             return
         if reuse_first_stage:
             ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Record Stage 1 with F6 "
-                    "checkpoints; Stages 2 and 3 will replay automatically. At the boss, walk to the desired "
-                    "home spot and press F6 to zoom out, pan, and capture it; then record the boss route and "
-                    "press F6 again to save.")
+                    "checkpoints; Stages 2 and 3 will replay automatically. Once the boss stage is confirmed, "
+                    "record your movement and press F6 once to save the route.")
         else:
             ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Record every stage; "
-                    "F6 at each checkpoint. At the boss, walk to the desired home spot and press F6 to zoom "
-                    "out, pan, and capture it; then record the route and press F6 again to save.")
+                    "F6 at each checkpoint. Once the boss stage is confirmed, record your movement and press "
+                    "F6 once to save the route.")
         if not hud_ok:
             ctx.log("WARNING: HUD not found, so stage loads can't be detected for homing.")
 
@@ -313,7 +273,7 @@ class RecordRouteMode(Mode):
             stage_count = sum(e[1] == "stage" for e in events)
             stage_number = stage_count + 1
             if stage_count >= stages_per_raid:
-                ctx.log("Boss stage loaded. Walk to the desired boss home spot and press F6 to capture it.")
+                ctx.log("Boss stage confirmed. Record your movement; press F6 once at the end to save the route.")
                 continue
             ctx.sleep(1.5, exact=True)  # let spawn and camera settle
             st["auto"] = True

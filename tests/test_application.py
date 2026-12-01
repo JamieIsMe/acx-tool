@@ -1088,7 +1088,7 @@ class TestRaidHomeActions(unittest.TestCase):
         homing_class.return_value.capture.assert_called_once_with("Marines")
         homing_class.return_value.go_home.assert_called_once_with()
 
-    def test_play_raid_prepares_and_homes_each_stage_including_boss(self):
+    def test_play_raid_skips_camera_setup_and_homing_for_boss_stage(self):
         raid = RaidMode()
         raid.ensure_auto_attack = mock.Mock()
         raid.raid_over = mock.Mock(return_value=False)
@@ -1111,8 +1111,6 @@ class TestRaidHomeActions(unittest.TestCase):
             mock.call(ctx, settings),
             mock.call(ctx, settings, enabled=False),
             mock.call(ctx, settings),
-            mock.call(ctx, settings, enabled=False),
-            mock.call(ctx, settings),
         ])
         raid.wait_for_stage.assert_has_calls([mock.call(ctx, settings, {}), mock.call(ctx, settings, {})])
         self.assertEqual(homing_class.return_value.method_calls, [
@@ -1120,9 +1118,6 @@ class TestRaidHomeActions(unittest.TestCase):
             mock.call.load("Marines"),
             mock.call.go_home(),
             mock.call.prepare_view(),
-            mock.call.go_home(),
-            mock.call.prepare_view(),
-            mock.call.load("Marines", boss=True),
             mock.call.go_home(),
         ])
 
@@ -1223,7 +1218,7 @@ class TestRaidHomeActions(unittest.TestCase):
             mock.call.capture("Marines"),
         ])
 
-    def test_boss_f6_captures_separate_home_before_recording_checkpoint(self):
+    def test_boss_stage_f6_saves_recorded_route_without_homing(self):
         class FakeListener:
             def __init__(self, on_press, on_release):
                 self.on_press = on_press
@@ -1239,7 +1234,6 @@ class TestRaidHomeActions(unittest.TestCase):
                 for key in ("w", "a", "d"):
                     tap(movement(key))
                     self.on_press(record_route.keyboard.Key.f7)
-                self.on_press(record_route.keyboard.Key.f6)
                 tap(movement("w"))
                 self.on_press(record_route.keyboard.Key.f6)
 
@@ -1271,16 +1265,10 @@ class TestRaidHomeActions(unittest.TestCase):
 
                 RecordRouteMode().run(ctx)
 
-            homing_class.return_value.capture.assert_has_calls([
-                mock.call("Marines"),
-                mock.call("Marines", boss=True),
-            ])
+            homing_class.return_value.capture.assert_called_once_with("Marines")
             self.assertEqual(homing_class.return_value.method_calls, [
                 mock.call.prepare_view(),
                 mock.call.capture("Marines"),
-                mock.call.go_home(),
-                mock.call.prepare_view(),
-                mock.call.capture("Marines", boss=True),
                 mock.call.go_home(),
             ])
             route = json.loads((root / "Marines" / "Marines.json").read_text(encoding="utf-8"))
@@ -1292,10 +1280,9 @@ class TestRaidHomeActions(unittest.TestCase):
                 [
                     ((ctx, ctx.config["raid"]), {"enabled": False}),
                     ((ctx, ctx.config["raid"]), {}),
-                    ((ctx, ctx.config["raid"]), {"enabled": False}),
-                    ((ctx, ctx.config["raid"]), {}),
                 ],
             )
+            ctx.log.assert_any_call("Boss route recorded; saving the route.")
 
     def test_card_title_triggers_automatic_stage_one_card_handling(self):
         class FakeListener:
@@ -1352,7 +1339,7 @@ class TestRaidHomeActions(unittest.TestCase):
             self.assertEqual(homing_class.return_value.prepare_view.call_count, 3)
             ctx.log.assert_any_call("Card menu detected; taking over card selection and advancing to Stage 2.")
             ctx.log.assert_any_call(
-                "Boss stage loaded. Walk to the desired boss home spot and press F6 to capture it."
+                "Boss stage confirmed. Record your movement; press F6 once at the end to save the route."
             )
 
     def test_recording_logs_when_counter_returns_to_zero_after_fight_stop(self):
@@ -1529,33 +1516,6 @@ class TestRaidAutoAttack(unittest.TestCase):
 
 
 class TestHoming(unittest.TestCase):
-    def test_boss_capture_saves_separate_profile_home_files(self):
-        homing = core.Homing.__new__(core.Homing)
-        homing.cfg = dict(core.HOME_DEFAULTS)
-        homing.ctx = types.SimpleNamespace(sleep=mock.Mock(return_value=True), log=mock.Mock())
-        homing._features = mock.Mock(return_value="features")
-        homing._reliable_measurement = mock.Mock(return_value=True)
-        homing._hold = mock.Mock()
-        homing.look = mock.Mock(side_effect=[
-            {"x": 0.0, "y": 0.0, "s": 0.0},
-            {"x": 0.1, "y": 0.0, "s": 0.0},
-            {"x": 0.0, "y": 0.1, "s": 0.0},
-        ])
-        shot = mock.Mock()
-
-        with tempfile.TemporaryDirectory() as directory:
-            boss_home = Path(directory) / "routes" / "Marines"
-            png, calibration = boss_home / "Marines_home_boss.png", boss_home / "Marines_home_boss.json"
-            with mock.patch.object(core.pyautogui, "screenshot", return_value=shot), \
-                    mock.patch("core._work_image", return_value=np.zeros((100, 100), dtype=np.uint8)), \
-                    mock.patch("core.home_paths", return_value=(png, calibration)) as paths:
-                self.assertTrue(homing.capture("Marines", boss=True))
-
-            paths.assert_called_once_with("Marines", saving=True, boss=True)
-            self.assertTrue(boss_home.is_dir())
-            shot.save.assert_called_once_with(png)
-            self.assertIn("x_per_sec_D", json.loads(calibration.read_text(encoding="utf-8")))
-
     def test_scenery_mask_excludes_ui_and_character_but_keeps_world(self):
         mask = core._scenery_mask((1000, 1600))
 
@@ -2027,18 +1987,12 @@ class TestProfilePaths(unittest.TestCase):
             home_png, home_json = profile_home / "Marines_home.png", profile_home / "Marines_home.json"
             home_png.write_bytes(b"home image")
             home_json.write_text("{}", encoding="utf-8")
-            boss_png = profile_home / "Marines_home_boss.png"
-            boss_json = profile_home / "Marines_home_boss.json"
-            boss_png.write_bytes(b"boss image")
-            boss_json.write_text("{}", encoding="utf-8")
 
             with mock.patch.object(core, "SHARED_DIR", root / "shared"), \
                     mock.patch.object(core, "profile_dir", return_value=profile_root):
                 self.assertEqual(core.route_path("Marines"), shared_route)
                 self.assertEqual(core.home_paths("Marines"), (home_png, home_json))
                 self.assertEqual(core.home_paths("Marines", saving=True), (home_png, home_json))
-                self.assertEqual(core.home_paths("Marines", boss=True), (boss_png, boss_json))
-                self.assertEqual(core.home_paths("Marines", saving=True, boss=True), (boss_png, boss_json))
 
     def test_identical_copied_profile_config_is_not_marked_as_overridden(self):
         with tempfile.TemporaryDirectory() as tmp:
