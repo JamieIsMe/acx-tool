@@ -772,6 +772,20 @@ class Homing:
                 return False
         if self.ctx.stopped:
             return False
+        screen_width, screen_height = pyautogui.size()
+        cursor_x, cursor_y = pyautogui.position()
+        target_x, target_y = screen_width // 2, min(300, max(0, screen_height - 1))
+        dx, dy = target_x - cursor_x, target_y - cursor_y
+        move_steps = math.ceil(max(abs(dx), abs(dy)) / 100)
+        moved_x = moved_y = 0
+        for step in range(move_steps):
+            if self.ctx.stopped:
+                return False
+            next_x = round(dx * (step + 1) / move_steps)
+            next_y = round(dy * (step + 1) / move_steps)
+            self.ctx._nudge(next_x - moved_x, next_y - moved_y)
+            moved_x, moved_y = next_x, next_y
+
         input_pause = inp.PAUSE
         inp.PAUSE = 0
         try:

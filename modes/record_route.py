@@ -86,16 +86,25 @@ class RecordRouteMode(Mode):
                 ctx.log("Cannot confirm auto-attack is on after camera setup failed.")
             return
 
+        def now_t():
+            now = time.time()
+            paused = now - st["paused_at"] if st["paused_at"] is not None else 0
+            return now - st["start"] - st["offset"] - paused
+
+        def release_held():
+            timestamp = round(now_t(), 3)
+            for h in list(held):
+                events.append([timestamp, "up", h])
+            held.clear()
+
         def add_stage_marker(force=False):
+            release_held()
             if force or not events or events[-1][1] != "stage":
                 events.append([round(now_t(), 3), "stage"])
                 ctx.log(f"Stage change #{sum(e[1] == 'stage' for e in events)} marked")
             st["fight_watch"] = False
             st["stage_pending"] = False
             st["cooldown"] = time.time() + 15  # the button can linger briefly; don't mark twice
-
-        def now_t():
-            return time.time() - st["start"] - st["offset"]
 
         def prepare_and_home(stage_number):
             ctx.log(f"Preparing camera and homing for Stage {stage_number}.")
@@ -151,9 +160,7 @@ class RecordRouteMode(Mode):
                     add_stage_marker()
                     st["paused_at"] = st["paused_at"] or time.time()
                     return
-                for h in list(held):  # release anything held so playback stops cleanly
-                    events.append([round(now_t(), 3), "up", h])
-                held.clear()
+                release_held()
                 events.append([round(now_t(), 3), marker])
                 st["paused_at"] = time.time()
                 if marker == "fight":
@@ -244,6 +251,7 @@ class RecordRouteMode(Mode):
                     if st["paused_at"] is None:  # stop the clock like a fight stop
                         st["paused_at"] = time.time()
                     if reuse_first_stage and not any(e[1] == "stage" for e in events):
+                        release_held()
                         stage1_events = [event[:] for event in events]
                         ctx.log("Card menu detected; taking over card selection and advancing to Stage 2.")
                         st["auto"] = True
