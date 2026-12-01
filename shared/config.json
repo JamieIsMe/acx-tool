@@ -88,7 +88,7 @@
       "slot_dy": 1.2
     },
     "end": {
-      "max_seconds": 120,
+      "max_seconds": 330,
       "yellow_hue": 25,
       "green_hue": 50
     },

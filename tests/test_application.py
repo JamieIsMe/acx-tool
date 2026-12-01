@@ -1076,6 +1076,10 @@ class TestRaidStatusIndicator(unittest.TestCase):
 
 
 class TestAlwaysOnTopSettings(unittest.TestCase):
+    def test_combat_timeout_is_a_shared_default_and_visible_setting(self):
+        self.assertEqual(core.shared_config()["mob_farm"]["combat_timeout_sec"], 30)
+        self.assertIn(("mob_farm", "combat_timeout_sec"), main.COMMON_SETTINGS)
+
     def test_always_on_top_is_a_shared_default_and_common_setting(self):
         self.assertIs(core.shared_config()["always_on_top"], True)
         self.assertIn(("always_on_top",), main.COMMON_SETTINGS)
@@ -1925,8 +1929,8 @@ class TestRaidAutoAttack(unittest.TestCase):
             RaidMode.move_mouse_to_side(ctx)
 
         movements = [call.args for call in ctx._nudge.call_args_list]
-        self.assertEqual(sum(dx for dx, _ in movements), -315)
-        self.assertEqual(sum(dy for _, dy in movements), 60)
+        self.assertEqual(sum(dx for dx, _ in movements), 475)
+        self.assertEqual(sum(dy for _, dy in movements), -90)
         self.assertTrue(all(max(abs(dx), abs(dy)) <= 100 for dx, dy in movements))
         move_to.assert_not_called()
 

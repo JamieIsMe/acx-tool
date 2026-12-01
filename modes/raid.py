@@ -767,8 +767,8 @@ class RaidMode(Mode):
     @staticmethod
     def move_mouse_to_side(ctx):
         x, y = pyautogui.position()
-        _, height = pyautogui.size()
-        dx, dy = 5 - x, height // 2 - y
+        width, height = pyautogui.size()
+        dx, dy = width - 5 - x, height // 4 - y
         steps = (max(abs(dx), abs(dy)) + 99) // 100
         moved_x = moved_y = 0
         for step in range(steps):
