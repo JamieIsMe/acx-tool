@@ -228,7 +228,7 @@ class RecordRouteMode(Mode):
                 enemies = hud.enemies_img()
                 if hud.enemies_zero(enemies):
                     if st["fight_saw_enemies"]:
-                        raid.move_mouse_to_side()
+                        raid.move_mouse_to_side(ctx)
                         ctx.log(f"Room clear: all enemies defeated after fight stop #{st['fight_number']}.")
                         st["fight_watch"] = False
                 else:

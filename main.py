@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import simpledialog, ttk
 
 from pynput import keyboard, mouse
@@ -392,6 +393,7 @@ class App:
         counts.pack(side="right", padx=(12, 0))
         self.failed_lbl = tk.Label(counts, text="", bg=C["bg"], fg=C["red"], font=f(10, "bold"))
         self.completed_lbl = tk.Label(counts, text="", bg=C["bg"], fg=C["green"], font=f(10, "bold"))
+        self.average_lbl = tk.Label(counts, text="", bg=C["bg"], fg=C["muted"], font=f(9))
         self.completed_lbl.pack(side="left")
         self.status_lbl = tk.Label(status, text="Idle", bg=C["bg"], fg=C["muted"], font=f(10, "bold"))
         self.status_lbl.pack(side="right")
@@ -506,6 +508,14 @@ class App:
         self._build_settings()
 
     def _build_settings(self, msg="", colour=None):
+        self._hide_setting_description()
+        try:
+            with open(ROOT / "shared" / "config_descriptions.json", encoding="utf-8") as f:
+                self.setting_descriptions = json.load(f)
+        except (OSError, json.JSONDecodeError) as exc:
+            self.setting_descriptions = {}
+            self.log(f"Couldn't load settings descriptions: {exc}", tag="warn")
+        self.settings_label_font = tkfont.Font(root=self.root, font=f(10))
         self.key_capture_widget = None
         self.key_capture_var = None
         for w in self.card.winfo_children():
@@ -585,8 +595,13 @@ class App:
     def _settings_row(self, parent, path, value, changed):
         row = tk.Frame(parent, bg=C["panel"])
         row.pack(fill="x", pady=2, padx=(0, 6))
-        tk.Label(row, text=("● " if changed else "") + path[-1], bg=C["panel"],
-                 fg=C["accent_hi"] if changed else C["text"], font=f(10), width=24, anchor="w").pack(side="left")
+        label = tk.Label(row, text=("● " if changed else "") + path[-1], bg=C["panel"],
+                         fg=C["accent_hi"] if changed else C["text"], font=f(10), width=24, anchor="w")
+        label.pack(side="left")
+        text_width = self.settings_label_font.measure(label.cget("text"))
+        label.bind("<Enter>", lambda e, p=tuple(path), w=text_width: self._setting_label_motion(e, p, w))
+        label.bind("<Motion>", lambda e, p=tuple(path), w=text_width: self._setting_label_motion(e, p, w))
+        label.bind("<Leave>", self._hide_setting_description)
         if isinstance(value, bool):
             var = tk.BooleanVar(value=value)
             widget = tk.Checkbutton(row, variable=var, bg=C["panel"], activebackground=C["panel"],
@@ -615,6 +630,46 @@ class App:
                               highlightcolor=C["accent"])
             widget.pack(side="left", fill="x", expand=True, ipady=3)
         self.settings_fields.append((path, value, var, widget))
+
+    def _setting_description(self, path):
+        description = getattr(self, "setting_descriptions", {})
+        for key in path:
+            if not isinstance(description, dict):
+                return ""
+            description = description.get(key, description.get("*"))
+        return description if isinstance(description, str) else ""
+
+    def _setting_label_motion(self, event, path, text_width):
+        if event.x <= text_width + 4:
+            self._show_setting_description(event, path)
+        else:
+            self._hide_setting_description()
+
+    def _show_setting_description(self, event, path):
+        description = self._setting_description(path)
+        if not description:
+            return
+        window = getattr(self, "setting_description_window", None)
+        if window is None:
+            window = tk.Toplevel(self.root)
+            window.withdraw()
+            window.overrideredirect(True)
+            window.configure(bg=C["field"])
+            self.setting_description_label = tk.Label(
+                window, text="", bg=C["field"], fg=C["text"], font=f(9),
+                justify="left", wraplength=280, padx=9, pady=6,
+            )
+            self.setting_description_label.pack()
+            self.setting_description_window = window
+        self.setting_description_label.config(text=description)
+        window.geometry(f"+{event.x_root + 12}+{event.y_root + 18}")
+        window.deiconify()
+        window.lift()
+
+    def _hide_setting_description(self, _event=None):
+        window = getattr(self, "setting_description_window", None)
+        if window is not None:
+            window.withdraw()
 
     @staticmethod
     def _keybind_label(key):
@@ -1291,7 +1346,9 @@ class App:
         start_delay = self.ctx.config.get("start_delay", 5)
         self.completed_lbl.config(text="")
         self.failed_lbl.config(text="")
+        self.average_lbl.config(text="")
         self.failed_lbl.pack_forget()
+        self.average_lbl.pack_forget()
         self._set_running_ui(True)
         self.countdown_until = time.time() + start_delay
         self.log(f"Starting {mode_cls.name}" + (f" {action.lower()}" if action else "") +
@@ -1397,6 +1454,11 @@ class App:
             else:
                 self.failed_lbl.config(text="")
                 self.failed_lbl.pack_forget()
+        average = re.search(r"Average completed raid time: (\d+:\d{2}(?::\d{2})?)", msg)
+        if average:
+            self.average_lbl.config(text=f"Avg {average.group(1)}")
+            if not self.average_lbl.winfo_manager():
+                self.average_lbl.pack(side="left", padx=(8, 0))
 
     def _clear_log(self):
         self.text.config(state="normal")

@@ -95,6 +95,54 @@ class FakeCtx:
 
 
 class TestRaidStageTransition(unittest.TestCase):
+    def test_play_raid_resets_duration_timer_at_start(self):
+        raid = RaidMode()
+        raid.raid_started_at = 1.0
+        raid.ensure_auto_attack = mock.Mock(return_value=True)
+        raid.fight_until_results = mock.Mock(return_value="DONE")
+        ctx = types.SimpleNamespace(stopped=False, log=mock.Mock())
+        settings = {"reuse_first_stage": False, "stages_per_raid": 1, "cards": {}}
+
+        with mock.patch("modes.raid.load_route", return_value=[]), \
+                mock.patch("modes.raid.Homing") as homing_class, \
+                mock.patch("modes.raid.time.monotonic", return_value=100.0):
+            homing_class.return_value.prepare_view.return_value = True
+            homing_class.return_value.load.return_value = False
+            result = raid.play_raid(ctx, settings, {}, "Marines", {"route": "Marines"})
+
+        self.assertEqual(result, "DONE")
+        self.assertEqual(raid.raid_started_at, 100.0)
+
+    def test_only_completed_raid_durations_contribute_to_average(self):
+        raid = RaidMode()
+        raid.raid_started_at = 10.0
+        raid.completed_raid_seconds = 30.0
+        raid.completed_raid_count = 1
+        ctx = types.SimpleNamespace(log=mock.Mock())
+
+        with mock.patch("modes.raid.time.monotonic", return_value=70.0):
+            raid._finish_raid_timer(ctx, completed=True)
+
+        self.assertEqual(raid.completed_raid_seconds, 90.0)
+        self.assertEqual(raid.completed_raid_count, 2)
+        ctx.log.assert_any_call("Raid completed in 1:00")
+        ctx.log.assert_any_call("Average completed raid time: 0:45")
+
+        raid.raid_started_at = 80.0
+        with mock.patch("modes.raid.time.monotonic", return_value=200.0):
+            raid._finish_raid_timer(ctx, completed=False)
+
+        self.assertEqual(raid.completed_raid_seconds, 90.0)
+        self.assertEqual(raid.completed_raid_count, 2)
+        ctx.log.assert_any_call(
+            "Raid attempt ended in 2:00; excluded from the completed average."
+        )
+        self.assertEqual(
+            [call.args[0] for call in ctx.log.call_args_list
+             if call.args[0].startswith("Average completed raid time:")],
+            ["Average completed raid time: 0:45"],
+        )
+
     def test_room_counter_check_skips_floor_one_and_boss(self):
         raid = RaidMode()
         raid.ensure_auto_attack = mock.Mock(return_value=True)
@@ -247,6 +295,104 @@ class TestRaidStageTransition(unittest.TestCase):
         ctx.log.assert_any_call(
             "Raid end screen detected during fight; handing off to Results/Retry handling."
         )
+
+    def test_fight_hands_off_retry_screen_found_after_search_exhaustion(self):
+        raid = RaidMode()
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud.enemies_zero.return_value = False
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        settings = {
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "confirm"},
+            "images": {
+                "results_button": "results", "items_obtained": "items",
+                "retry": "retry", "retry_confirm": "retry_confirm", "retry_title": "retry_title",
+            },
+        }
+        raid.settings = mock.Mock(return_value=settings)
+        raid.raid_over = mock.Mock(return_value=True)
+        raid.raid_failed = mock.Mock(return_value=False)
+        raid._auto_checked = 0.0
+        clock = [0.0]
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            find=mock.Mock(return_value=None),
+            sleep=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True,
+            hold=lambda key, seconds: clock.__setitem__(0, clock[0] + seconds),
+            log=mock.Mock(),
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "max_seconds": 60, "min_seconds": 0, "stall_seconds": 0,
+                "search_step_sec": 0.1, "search_pause_sec": 0, "max_search_steps": 1,
+            })
+
+        self.assertEqual(result, "END")
+        raid.raid_over.assert_called_once_with(ctx, settings["images"])
+        ctx.log.assert_any_call(
+            "Raid end screen detected during fight; handing off to Results/Retry handling."
+        )
+
+    def test_boss_results_screen_hands_off_without_assuming_boss_defeat(self):
+        raid = RaidMode()
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud.enemies_zero.return_value = False
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        settings = {
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "confirm"},
+            "images": {
+                "results_button": "results", "items_obtained": "items",
+                "retry": "retry", "retry_confirm": "retry_confirm", "retry_title": "retry_title",
+            },
+        }
+        raid.settings = mock.Mock(return_value=settings)
+        raid.raid_over = mock.Mock(return_value=True)
+        raid.raid_failed = mock.Mock(return_value=False)
+        raid._auto_checked = 0.0
+        raid.in_boss_fight = True
+        raid.boss_seen = False
+        raid.boss_dead = False
+        clock = [0.0]
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            find=mock.Mock(return_value=None),
+            sleep=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True,
+            log=mock.Mock(),
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "min_seconds": 0.1, "max_seconds": 60, "stall_seconds": 100,
+                "search_step_sec": 0.5, "search_pause_sec": 0, "max_search_steps": 1,
+            }, return_home=False)
+
+        self.assertEqual(result, "END")
+        self.assertFalse(raid.boss_dead)
+        raid.raid_over.assert_called_once_with(ctx, settings["images"])
+
+    def test_retry_screen_detection_falls_back_to_grayscale_templates(self):
+        raid = RaidMode()
+        raid._yellow_retry = mock.Mock(return_value=None)
+        raid._green_retry = mock.Mock(return_value=None)
+        ctx = types.SimpleNamespace(
+            locate_multiscale=mock.Mock(return_value=(0.9, (10, 10, 20, 10)))
+        )
+        images = {
+            "retry": "retry.png",
+            "retry_confirm": "retry_confirm.png",
+            "retry_title": "retry_title.png",
+        }
+
+        self.assertTrue(raid.raid_failed(ctx, images))
+        ctx.locate_multiscale.assert_called_once_with([
+            "retry_title.png", "retry.png", "retry_confirm.png",
+        ])
 
     def test_fight_does_not_walk_back_after_detecting_raid_end(self):
         raid = RaidMode()
@@ -422,6 +568,76 @@ class TestRaidStageTransition(unittest.TestCase):
             "Confirmed Retry after failed raid. Raids completed: 0; raids failed: 1"
         )
 
+    def test_end_sequence_clicks_grayscale_retry_confirmation(self):
+        raid = RaidMode()
+        raid.raids = 0
+        raid.failed_raids = 0
+        raid.boss_room_reached = True
+        raid.route_completed = False
+        raid.boss_dead = False
+        raid.hud = mock.Mock()
+        raid._green_retry = mock.Mock(return_value=None)
+        raid._yellow_retry = mock.Mock(return_value=None)
+        raid._click_until = mock.Mock(return_value=True)
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            locate_multiscale=mock.Mock(return_value=(0.9, (20, 30, 40, 20))),
+            find=mock.Mock(return_value=None),
+            log=mock.Mock(),
+        )
+        images = {
+            "retry": "retry.png",
+            "retry_confirm": "retry_confirm.png",
+            "retry_title": "retry_title.png",
+            "results_button": "results.png",
+            "items_obtained": "rewards.png",
+        }
+
+        result = raid.end_sequence(ctx, {"end": {"max_seconds": 10}}, images)
+
+        self.assertEqual(result, "WAIT")
+        self.assertEqual(raid.failed_raids, 1)
+        raid._click_until.assert_called_once_with(
+            ctx, (40, 40), mock.ANY, "green Retry"
+        )
+
+    def test_end_sequence_falls_back_to_grayscale_for_yellow_retry(self):
+        raid = RaidMode()
+        raid.raids = 0
+        raid.failed_raids = 0
+        raid.boss_room_reached = True
+        raid.route_completed = False
+        raid.boss_dead = False
+        raid.hud = mock.Mock()
+        raid._green_retry = mock.Mock(return_value=None)
+        raid._yellow_retry = mock.Mock(return_value=None)
+        raid._click_until = mock.Mock(return_value=True)
+        box = (20, 30, 40, 20)
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            locate_multiscale=mock.Mock(side_effect=[
+                (0.0, None), (0.9, box), (0.9, box), (0.9, box),
+            ]),
+            find=mock.Mock(return_value=None),
+            log=mock.Mock(),
+        )
+        images = {
+            "retry": "retry.png",
+            "retry_confirm": "retry_confirm.png",
+            "retry_title": "retry_title.png",
+            "results_button": "results.png",
+            "items_obtained": "rewards.png",
+        }
+
+        result = raid.end_sequence(ctx, {"end": {"max_seconds": 10}}, images)
+
+        self.assertEqual(result, "WAIT")
+        self.assertEqual(raid.failed_raids, 1)
+        self.assertEqual(
+            [call.args[3] for call in raid._click_until.call_args_list],
+            ["yellow Retry", "green Retry"],
+        )
+
     def test_retry_counts_as_completed_after_route_and_boss_are_confirmed(self):
         raid = RaidMode()
         raid.raids = 0
@@ -576,7 +792,7 @@ class TestRaidStageTransition(unittest.TestCase):
         self.assertIsNone(result)
         ctx.log.assert_any_call("Room clear: all enemies defeated (3s)")
         self.assertFalse(raid.boss_dead)
-        raid.move_mouse_to_side.assert_called_once_with()
+        raid.move_mouse_to_side.assert_called_once_with(ctx)
 
     def test_reuse_first_stage_preserves_empty_stage_groups(self):
         events = [
@@ -699,6 +915,19 @@ class TestRaidStatusIndicator(unittest.TestCase):
         app.failed_lbl.config.assert_called_with(text="✗ 1 failed")
         app.failed_lbl.pack.assert_called_once_with(side="left", padx=(8, 0))
 
+    def test_average_duration_is_shown_in_status(self):
+        app = main.App.__new__(main.App)
+        app.text = mock.Mock()
+        app.completed_lbl = mock.Mock()
+        app.failed_lbl = mock.Mock()
+        app.average_lbl = mock.Mock()
+        app.average_lbl.winfo_manager.return_value = ""
+
+        app._write("12:00:00 Average completed raid time: 1:23", None)
+
+        app.average_lbl.config.assert_called_once_with(text="Avg 1:23")
+        app.average_lbl.pack.assert_called_once_with(side="left", padx=(8, 0))
+
 
 class TestAlwaysOnTopSettings(unittest.TestCase):
     def test_always_on_top_is_a_shared_default_and_common_setting(self):
@@ -739,6 +968,70 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
     def test_start_delay_is_a_shared_default_and_visible_setting(self):
         self.assertEqual(core.shared_config()["start_delay"], 5)
         self.assertIn(("start_delay",), main.COMMON_SETTINGS)
+
+    def test_every_shared_config_value_has_a_description(self):
+        descriptions = json.loads(
+            (main.ROOT / "shared" / "config_descriptions.json").read_text(encoding="utf-8")
+        )
+        app = main.App.__new__(main.App)
+        app.setting_descriptions = descriptions
+
+        def check_values(config, path=()):
+            for key, value in config.items():
+                setting_path = path + (key,)
+                if isinstance(value, dict) and value:
+                    check_values(value, setting_path)
+                else:
+                    self.assertTrue(app._setting_description(setting_path), ".".join(setting_path))
+
+        check_values(core.shared_config())
+
+    def test_description_hover_is_bound_only_to_setting_name(self):
+        app = main.App.__new__(main.App)
+        app.settings_fields = []
+        app.root = mock.Mock()
+        app.settings_label_font = mock.Mock()
+        app.settings_label_font.measure.return_value = 40
+        row, label, entry, variable = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        with mock.patch.object(main.tk, "Frame", return_value=row), \
+                mock.patch.object(main.tk, "Label", return_value=label), \
+                mock.patch.object(main.tk, "StringVar", return_value=variable), \
+                mock.patch.object(main.tk, "Entry", return_value=entry):
+            app._settings_row(mock.Mock(), ("start_delay",), 5, False)
+
+        label.bind.assert_any_call("<Enter>", mock.ANY)
+        label.bind.assert_any_call("<Motion>", mock.ANY)
+        label.bind.assert_any_call("<Leave>", app._hide_setting_description)
+        entry.bind.assert_not_called()
+
+    def test_description_only_shows_over_the_label_text(self):
+        app = main.App.__new__(main.App)
+        event = types.SimpleNamespace(x=50)
+        app._show_setting_description = mock.Mock()
+        app._hide_setting_description = mock.Mock()
+
+        app._setting_label_motion(event, ("start_delay",), 40)
+        app._hide_setting_description.assert_called_once()
+        app._show_setting_description.assert_not_called()
+
+        event.x = 20
+        app._setting_label_motion(event, ("start_delay",), 40)
+        app._show_setting_description.assert_called_once_with(event, ("start_delay",))
+
+    def test_description_window_hides_when_hover_ends(self):
+        app = main.App.__new__(main.App)
+        app.root = mock.Mock()
+        app.setting_descriptions = {"start_delay": "Wait before starting."}
+        window, label = mock.Mock(), mock.Mock()
+        event = types.SimpleNamespace(x_root=100, y_root=200)
+        with mock.patch.object(main.tk, "Toplevel", return_value=window), \
+                mock.patch.object(main.tk, "Label", return_value=label):
+            app._show_setting_description(event, ("start_delay",))
+            app._hide_setting_description()
+
+        window.geometry.assert_called_once_with("+112+218")
+        window.deiconify.assert_called_once()
+        self.assertEqual(window.withdraw.call_count, 2)
 
     def test_auto_clicker_controls_are_only_hidden_by_default(self):
         paths = {
@@ -1366,7 +1659,7 @@ class TestRaidHomeActions(unittest.TestCase):
                     "cards": {"confirm_image": None}, "images": {}, "home": {},
                     "stages_per_raid": 3, "reuse_first_stage": True,
                 }},
-                stopped=False, log=mock.Mock(),
+                stopped=False, log=mock.Mock(), _nudge=mock.Mock(),
             )
             sleep_count = [0]
 
@@ -1400,6 +1693,20 @@ class TestRaidHomeActions(unittest.TestCase):
             )
 
 class TestRaidAutoAttack(unittest.TestCase):
+    def test_move_mouse_to_side_uses_stepped_relative_movement(self):
+        ctx = types.SimpleNamespace(_nudge=mock.Mock())
+
+        with mock.patch("modes.raid.pyautogui.position", return_value=(320, 240)), \
+                mock.patch("modes.raid.pyautogui.size", return_value=(800, 600)), \
+                mock.patch("modes.raid.pyautogui.moveTo") as move_to:
+            RaidMode.move_mouse_to_side(ctx)
+
+        movements = [call.args for call in ctx._nudge.call_args_list]
+        self.assertEqual(sum(dx for dx, _ in movements), -315)
+        self.assertEqual(sum(dy for _, dy in movements), 60)
+        self.assertTrue(all(max(abs(dx), abs(dy)) <= 100 for dx, dy in movements))
+        move_to.assert_not_called()
+
     def test_card_selection_moves_mouse_away_before_clicking(self):
         raid = RaidMode()
         events = []
@@ -1410,7 +1717,7 @@ class TestRaidAutoAttack(unittest.TestCase):
             click=mock.Mock(side_effect=lambda *args, **kwargs: events.append("card click")),
             log=mock.Mock(),
         )
-        raid.move_mouse_to_side = mock.Mock(side_effect=lambda: events.append("mouse away"))
+        raid.move_mouse_to_side = mock.Mock(side_effect=lambda _ctx: events.append("mouse away"))
         raid.press_next_stage = mock.Mock(return_value=True)
 
         with mock.patch("modes.raid.random.randint", return_value=0):

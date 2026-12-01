@@ -1,0 +1,110 @@
+{
+  "match_confidence": "Minimum image-match confidence required before the app treats a screen image as a match.",
+  "human_jitter": "Adds a small random delay to automated actions so they are not all timed identically.",
+  "log_file": "File name used for the activity log written by the app.",
+  "stop_hotkey": "Keyboard shortcut that immediately stops the running automation.",
+  "start_delay": "Seconds to wait after Start is pressed before automation begins.",
+  "always_on_top": "Keep the ACX-Tool window above other windows.",
+  "debug_images": "Save diagnostic images during automation to help investigate recognition problems.",
+  "afk": {
+    "rate_unit": "Unit used to interpret the auto-clicker rate: clicks per second or seconds between clicks.",
+    "rate_value": "Auto-clicker speed, interpreted according to the selected rate unit.",
+    "location_mode": "Choose whether auto-clicks use the current cursor position or a saved screen location.",
+    "location": "Saved screen coordinates used when location mode is set to a fixed position.",
+    "show_location": "Show the saved auto-click position on screen while the app is running.",
+    "interval_min_sec": "Shortest random pause between anti-idle actions, in seconds.",
+    "interval_max_sec": "Longest random pause between anti-idle actions, in seconds.",
+    "click_position": "Choose whether clicks use the saved position or the cursor's current position.",
+    "extra_key": "Optional key to press along with the anti-idle action; leave blank to disable it."
+  },
+  "hud": {
+    "enemies_icon": "Image used to locate the enemies counter on the raid HUD.",
+    "room_icon": "Image used to locate the current room counter on the raid HUD.",
+    "enemies_zero": "Image template used to recognize when the enemies counter reaches zero.",
+    "enemies_width": "Search-region width around the enemies icon, relative to the icon size.",
+    "room_width": "Search-region width around the room icon, relative to the icon size.",
+    "change_threshold": "Minimum image difference treated as a change in the room counter.",
+    "zero_confidence": "Minimum match confidence for recognizing the zero-enemies image."
+  },
+  "mob_farm": {
+    "image": "Image used to detect when the character has left combat.",
+    "combat_timeout_sec": "Maximum time to wait for combat to end before continuing, in seconds.",
+    "clear_wait_sec": "Seconds to wait after combat is detected as clear.",
+    "after_kill_delay_sec": "Seconds to wait after a kill before the next farm action.",
+    "post_click_wait_sec": "Seconds to wait after clicking before checking the screen again.",
+    "enemy_check": "Enable attack-icon detection to look for nearby enemies.",
+    "enemy_image": "Attack-icon image used to search for nearby enemies.",
+    "enemy_search_radius": "Maximum pixel distance from the search center for nearby enemy icons.",
+    "enemy_min_score": "Minimum image-match score for treating an attack icon as an enemy.",
+    "respawn_wait_sec": "Seconds to wait after a respawn before resuming the farm.",
+    "hover_settle_sec": "Seconds to pause after moving the cursor over a target."
+  },
+  "raid": {
+    "maps": {
+      "*": {
+        "select_image": "Image used to identify this raid map in the map-selection menu.",
+        "route": "Name of the recorded route to use for this map."
+      }
+    },
+    "images": {
+      "open_raids": "Image used to open the raid menu from the lobby.",
+      "start_raid": "Image used to find the Start Raid button.",
+      "confirm": "Image used to find the raid-start confirmation button.",
+      "items_obtained": "Image used to recognize the rewards popup at the end of a raid.",
+      "click_continue": "Image used to continue past the rewards popup.",
+      "retry": "Image used to find the first Retry button.",
+      "retry_confirm": "Image used to find the Retry confirmation button.",
+      "retry_title": "Image used to recognize the Retry confirmation screen.",
+      "results_button": "Image used to open the raid Results screen."
+    },
+    "fight": {
+      "min_seconds": "Minimum time to fight before checking whether a room is clear.",
+      "max_seconds": "Maximum time to spend clearing a single room before stopping.",
+      "stall_seconds": "Seconds without an enemy-counter change before searching for enemies.",
+      "search_step_sec": "Duration of each movement step while searching for enemies.",
+      "search_pause_sec": "Pause after a search movement step, in seconds.",
+      "max_search_steps": "Maximum movement steps to try when searching for enemies.",
+      "boss_spawn_wait_sec": "Minimum time to wait for the boss counter before treating zero enemies as a defeat."
+    },
+    "cards": {
+      "title_image": "Image used to recognize the card-selection screen between stages.",
+      "confirm_image": "Image used to recognize the control for starting the next stage.",
+      "slot_dx": "Horizontal offsets used to find the card choices relative to the menu center.",
+      "slot_dy": "Vertical offset used to find the card choices relative to the menu center."
+    },
+    "end": {
+      "max_seconds": "Maximum time to handle the Results and Retry screens before recovery.",
+      "yellow_hue": "Hue threshold used to recognize the first, yellow Retry button.",
+      "green_hue": "Hue threshold used to recognize the green Retry confirmation button."
+    },
+    "home": {
+      "tolerance_x": "Horizontal position error allowed when returning to the saved home position.",
+      "tolerance_s": "Screen-scale error allowed when returning to the saved home position.",
+      "max_moves": "Maximum correction movements allowed while returning home.",
+      "settle_sec": "Seconds to wait for the screen to settle after a homing movement.",
+      "min_tap_sec": "Shortest mouse movement tap used for homing corrections.",
+      "max_tap_sec": "Longest mouse movement tap used for homing corrections.",
+      "damping": "Reduces each homing correction to avoid overshooting the target.",
+      "min_points": "Minimum number of calibration points required for a usable home position.",
+      "calibration_step_sec": "Duration of each camera movement used while recording homing calibration.",
+      "zoom_out_duration_sec": "Seconds to scroll out before calibrating or returning to a home position.",
+      "pan_view_distance_px": "Total relative camera movement, in pixels, used to pan to the home view.",
+      "pan_view_duration_sec": "Seconds over which the camera pan to the home view is performed."
+    },
+    "stage_timeout_sec": "Maximum time to wait for a new raid stage to load.",
+    "raid_timeout_sec": "Maximum time to fight the boss before the raid is treated as timed out.",
+    "auto_attack": {
+      "off_image": "Image template for the auto-attack button when it is off.",
+      "on_image": "Image template for the auto-attack button when it is on.",
+      "key": "Key used to toggle auto-attack.",
+      "check_every_sec": "Seconds between checks that confirm auto-attack is in the expected state.",
+      "match_confidence": "Minimum image-match confidence for locating the auto-attack button.",
+      "sword_brightness_on": "Brightness threshold used to recognize the auto-attack icon as enabled.",
+      "ring_glow_on": "Blue ring-glow threshold used as evidence that auto-attack is enabled.",
+      "min_sword_brightness": "Minimum icon brightness required before treating the detected button as valid."
+    },
+    "stages_per_raid": "Number of regular stages before the boss stage.",
+    "reuse_first_stage": "Replay the first recorded stage route for each regular stage.",
+    "dash_min_hold_sec": "Minimum hold duration for a recorded dash tap during route playback."
+  }
+}

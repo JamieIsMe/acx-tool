@@ -101,6 +101,9 @@ class RaidMode(Mode):
         self.hud = HUD(ctx)
         self.raids = 0
         self.failed_raids = 0
+        self.raid_started_at = None
+        self.completed_raid_seconds = 0.0
+        self.completed_raid_count = 0
         self._auto_checked = 0.0
         self._auto_last = "unchecked"
         self._auto_box = None
@@ -149,7 +152,38 @@ class RaidMode(Mode):
             else:
                 state = self.recover(ctx, img)
 
+        if self.raid_started_at is not None:
+            self._finish_raid_timer(ctx, completed=False)
         ctx.log(f"Raid mode stopped. Raids completed: {self.raids}; raids failed: {self.failed_raids}")
+
+    @staticmethod
+    def _format_duration(seconds):
+        total = max(0, int(seconds))
+        minutes, seconds = divmod(total, 60)
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+    def _start_raid_timer(self):
+        self.raid_started_at = time.monotonic()
+
+    def _finish_raid_timer(self, ctx, completed):
+        started_at = getattr(self, "raid_started_at", None)
+        if started_at is None:
+            return
+
+        elapsed = max(0.0, time.monotonic() - started_at)
+        self.raid_started_at = None
+        if completed:
+            self.completed_raid_seconds = getattr(self, "completed_raid_seconds", 0.0) + elapsed
+            self.completed_raid_count = getattr(self, "completed_raid_count", 0) + 1
+            average = self.completed_raid_seconds / self.completed_raid_count
+            ctx.log(f"Raid completed in {self._format_duration(elapsed)}")
+            ctx.log(f"Average completed raid time: {self._format_duration(average)}")
+        else:
+            ctx.log(
+                f"Raid attempt ended in {self._format_duration(elapsed)}; "
+                "excluded from the completed average."
+            )
 
     def run_home_action(self, ctx, settings):
         route = settings["maps"].get(ctx.option, {"route": ctx.option})["route"]
@@ -213,6 +247,7 @@ class RaidMode(Mode):
         if stages != s.get("stages_per_raid", 3):
             ctx.log(f"WARNING: route has {stages} stage changes, expected {s.get('stages_per_raid', 3)}. Re-record it.")
         start, stop_no = time.time(), 0
+        self._start_raid_timer()
         self.card_picked = False
         self.in_boss_stage = self.boss_seen = self.boss_dead = False
         self.boss_room_reached = self.route_completed = False
@@ -481,7 +516,7 @@ class RaidMode(Mode):
         title = ctx.locate_box(c["title_image"])
         if not title:
             return False
-        self.move_mouse_to_side()
+        self.move_mouse_to_side(ctx)
         ctx.sleep(0.8)  # let the cards finish animating in
 
         # Where each card is, by position relative to the "Choose a card" title (raid.cards.slot_dx: one
@@ -521,6 +556,8 @@ class RaidMode(Mode):
 
     def fight_until_results(self, ctx, s, img, start=None):
         start = start or time.time()
+        if getattr(self, "raid_started_at", None) is None:
+            self._start_raid_timer()
         if self.hud.enemies_region is None and not self.hud.setup():
             ctx.log("Can't see the raid HUD")
             return "RECOVER"
@@ -546,7 +583,10 @@ class RaidMode(Mode):
                     if self.boss_dead:
                         ctx.log(f"Boss defeated after {time.time() - start:.0f}s")
                     else:
-                        ctx.log(f"Raid loss screen detected after {time.time() - start:.0f}s")
+                        ctx.log(
+                            f"Raid end screen detected before boss defeat was confirmed "
+                            f"after {time.time() - start:.0f}s"
+                        )
                     return "END"
                 if r:
                     return r
@@ -602,12 +642,6 @@ class RaidMode(Mode):
                 if end_check and end_check():
                     result = "END"
                     break
-                if now - last_raid_end_check >= 5 and raid_s.get("images"):
-                    last_raid_end_check = now
-                    if self.raid_over(ctx, raid_s["images"]):
-                        ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
-                        result = "END"
-                        break
             cards_cfg = self.settings(ctx)["cards"]
             if end_check and (ctx.find(cards_cfg["title_image"]) or ctx.find(cards_cfg.get("confirm_image"))):
                 break  # card menu / Next Stage: let the caller handle it
@@ -621,9 +655,10 @@ class RaidMode(Mode):
             zero = hud.enemies_zero(cur)
             if boss_fight and not zero:
                 self.boss_seen = True  # the boss (or its adds) is on the counter
-            if boss_fight and now - last_raid_end_check >= 5 and raid_s.get("images"):
+            end_check_due = now - last_raid_end_check >= 5 and bool(raid_s.get("images"))
+            if end_check_due:
                 last_raid_end_check = now
-                if self.raid_failed(ctx, raid_s["images"]):
+                if boss_fight and self.raid_failed(ctx, raid_s["images"]):
                     ctx.log("Raid loss screen detected during boss fight; handing off to retry handling.")
                     result = "END"
                     break
@@ -642,20 +677,30 @@ class RaidMode(Mode):
             if boss_counter_waiting:
                 last_change = now
 
+            if end_check_due:
+                if self.raid_over(ctx, raid_s["images"]):
+                    ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
+                    result = "END"
+                    break
+
             if boss_fight:
                 if now - self._auto_checked > raid_s.get("auto_attack", {}).get("check_every_sec", 10):
                     self.ensure_auto_attack(ctx, raid_s)
 
             if not boss_fight and now - start > f["min_seconds"] and zero:
-                self.move_mouse_to_side()
+                self.move_mouse_to_side(ctx)
                 ctx.log(f"Room clear: all enemies defeated ({now - start:.0f}s)")
                 break
             elif not boss_counter_waiting and hud.changed(prev, cur):
                 prev, last_change = cur, now  # a kill (or spawn) happened
             elif not boss_counter_waiting and now - last_change > f["stall_seconds"]:
                 if si >= len(pattern):
-                    ctx.log("WARNING: enemies counter didn't change after a full search; stopping to avoid wandering.")
-                    result = "NO_PROGRESS"
+                    if raid_s.get("images") and self.raid_over(ctx, raid_s["images"]):
+                        ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
+                        result = "END"
+                    else:
+                        ctx.log("WARNING: enemies counter didn't change after a full search; stopping to avoid wandering.")
+                        result = "NO_PROGRESS"
                     break
                 key, secs = pattern[si]
                 si += 1
@@ -669,9 +714,17 @@ class RaidMode(Mode):
         return result
 
     @staticmethod
-    def move_mouse_to_side():
+    def move_mouse_to_side(ctx):
+        x, y = pyautogui.position()
         _, height = pyautogui.size()
-        pyautogui.moveTo(5, height // 2, duration=0)
+        dx, dy = 5 - x, height // 2 - y
+        steps = (max(abs(dx), abs(dy)) + 99) // 100
+        moved_x = moved_y = 0
+        for step in range(steps):
+            next_x = round(dx * (step + 1) / steps)
+            next_y = round(dy * (step + 1) / steps)
+            ctx._nudge(next_x - moved_x, next_y - moved_y)
+            moved_x, moved_y = next_x, next_y
 
     def walk_back(self, ctx, moves):
         if moves:
@@ -690,14 +743,32 @@ class RaidMode(Mode):
 
     def raid_failed(self, ctx, img):
         """True only when a Retry/loss screen is visible."""
-        return bool(self._yellow_retry(ctx, img) or self._green_retry(ctx, img)
-                    or ctx.locate_multiscale([img["retry_title"]])[1])
+        if self._yellow_retry(ctx, img) or self._green_retry(ctx, img):
+            return True
+        retry_images = [img.get(key) for key in ("retry_title", "retry", "retry_confirm")]
+        retry_images = [image for image in retry_images if image]
+        return bool(retry_images and ctx.locate_multiscale(retry_images)[1])
 
     def _yellow_retry(self, ctx, img):
         return ctx.find_button(img["retry"], hue=self.settings(ctx)["end"]["yellow_hue"])
 
     def _green_retry(self, ctx, img):
         return ctx.find_button(img["retry_confirm"], hue=self.settings(ctx)["end"]["green_hue"])
+
+    @staticmethod
+    def _retry_template_point(ctx, image_name):
+        if not image_name:
+            return None
+        _, box = ctx.locate_multiscale([image_name])
+        if not box:
+            return None
+        x, y, width, height = box
+        return x + width // 2, y + height // 2
+
+    @staticmethod
+    def _retry_title_visible(ctx, img):
+        title = img.get("retry_title")
+        return bool(title and ctx.locate_multiscale([title])[1])
 
     def _click_until(self, ctx, pt, done, label, tries=5, wait=2.5):
         """Click pt until done() is true, alternating click methods. Returns True on success."""
@@ -726,27 +797,53 @@ class RaidMode(Mode):
         self.hud.enemies_region = None
         start = time.time()
 
+        def confirmed_retry():
+            self._finish_raid_timer(ctx, completed=won)
+            if won:
+                self.raids += 1
+                outcome = "completed raid"
+            else:
+                self.failed_raids += 1
+                outcome = "failed raid"
+            ctx.log(
+                f"Confirmed Retry after {outcome}. Raids completed: {self.raids}; "
+                f"raids failed: {self.failed_raids}"
+            )
+            return "WAIT"
+
         while not ctx.stopped and time.time() - start < e["max_seconds"]:
             # 3. Green Retry (confirmation) -> raid restarts
             pt = self._green_retry(ctx, img)
             if pt:
                 if self._click_until(ctx, pt, lambda: not self._green_retry(ctx, img), "green Retry"):
-                    if won:
-                        self.raids += 1
-                        outcome = "completed raid"
-                    else:
-                        self.failed_raids += 1
-                        outcome = "failed raid"
-                    ctx.log(
-                        f"Confirmed Retry after {outcome}. Raids completed: {self.raids}; "
-                        f"raids failed: {self.failed_raids}"
-                    )
-                    return "WAIT"
+                    return confirmed_retry()
                 continue
             # 2. Yellow Retry in the Results menu
             pt = self._yellow_retry(ctx, img)
             if pt:
                 if self._click_until(ctx, pt, lambda: self._green_retry(ctx, img), "yellow Retry"):
+                    ctx.log("Clicked Retry")
+                continue
+            # Use grayscale templates if a UI tint or overlay defeats the hue check.
+            if self._retry_title_visible(ctx, img):
+                pt = self._retry_template_point(ctx, img.get("retry_confirm"))
+                if pt and self._click_until(
+                    ctx, pt, lambda: self._retry_template_point(ctx, img.get("retry_confirm")) is None,
+                    "green Retry",
+                ):
+                    return confirmed_retry()
+                continue
+            pt = self._retry_template_point(ctx, img.get("retry"))
+            if pt:
+                if self._click_until(
+                    ctx, pt,
+                    lambda: (
+                        self._retry_title_visible(ctx, img)
+                        or self._green_retry(ctx, img)
+                        or self._retry_template_point(ctx, img.get("retry_confirm"))
+                    ),
+                    "yellow Retry",
+                ):
                     ctx.log("Clicked Retry")
                 continue
             # Boss rewards popup can show up first
