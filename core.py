@@ -242,6 +242,10 @@ def route_names():
     p = profile_dir()
     if p is not None:
         roots.insert(0, p / "routes")
+    return _route_names(roots)
+
+
+def _route_names(roots):
     return sorted({
         folder.name
         for root in roots if root.is_dir()
@@ -603,10 +607,15 @@ class HUD:
 
         img = self.enemies_img() if img is None else img
         z = self._zero
-        if z.shape[0] > img.shape[0] or z.shape[1] > img.shape[1]:
-            z = cv2.resize(z, (min(z.shape[1], img.shape[1]), min(z.shape[0], img.shape[0])))
-        score = cv2.matchTemplate(img, z, cv2.TM_CCOEFF_NORMED).max()
-        return score >= self.cfg["zero_confidence"]
+        for scale in (0.8, 0.9, 1.0, 1.1, 1.2):
+            width, height = round(z.shape[1] * scale), round(z.shape[0] * scale)
+            if width > img.shape[1] or height > img.shape[0]:
+                continue
+            template = z if scale == 1.0 else cv2.resize(z, (width, height))
+            score = cv2.matchTemplate(img, template, cv2.TM_CCOEFF_NORMED).max()
+            if score >= self.cfg["zero_confidence"]:
+                return True
+        return False
 
 
 # ---- homing (raids spawn you at random spots) ---------------------------------------------------------
@@ -618,44 +627,97 @@ class HUD:
 
 HOME_DEFAULTS = {
     "tolerance_x": 0.006,          # close enough sideways (fraction of screen width)
-    "tolerance_s": 0.006,          # close enough in depth (log of the size ratio)
+    "tolerance_s": 0.015,          # forward deadband; legacy calibrations measure scale instead
     "max_moves": 30,
     "settle_sec": 0.45,            # wait after a move before looking
     "min_tap_sec": 0.06,           # shorter taps sometimes don't register
     "max_tap_sec": 0.6,
     "damping": 0.7,                # move this fraction of the estimated distance each time
-    "min_points": 15,              # fewer matching points than this = can't see home
+    "min_points": 30,              # fewer matching points than this = can't see home
     "calibration_step_sec": 0.35,
 }
 _WORK_W = 960
 
 
-def home_paths(route_name, saving=False):
-    """Resolve a route's home files, allowing a profile home override for shared routes."""
+def home_paths(route_name, saving=False, boss=False):
+    """Resolve first-stage or boss home files, allowing a profile override for shared routes."""
     name = Path(route_name).stem
+    home_name = f"{name}_home_boss" if boss else f"{name}_home"
     if saving:
         d = save_dir("routes") / name
     else:
         profile = profile_dir()
         profile_home = profile / "routes" / name if profile is not None else None
         if profile_home is not None and all(
-            (profile_home / f"{name}_home.{extension}").is_file() for extension in ("png", "json")
+            (profile_home / f"{home_name}.{extension}").is_file() for extension in ("png", "json")
         ):
             d = profile_home
         else:
             d = route_path(name).parent
-    return d / f"{name}_home.png", d / f"{name}_home.json"
+    return d / f"{home_name}.png", d / f"{home_name}.json"
 
 
-def _scenery_mask(shape):
-    """Keep stable scenery, excluding the HUD, side panels, and player/follower area."""
+def _hud_ui_unit(img, hud):
+    """Estimate the current HUD scale in the normalized screenshot from its saved icon templates."""
+    import cv2
+
+    h, w = img.shape
+    search = img[:int(h * 0.45), :int(w * 0.45)]
+    scales = tuple(round(0.3 + i * 0.1, 2) for i in range(20)) + (2.25, 2.5)
+    units = []
+    for key in ("enemies_icon", "room_icon"):
+        name = hud.get(key)
+        path = data_path("images", name) if name else None
+        if path is None or not path.is_file():
+            continue
+        template = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        if template is None:
+            continue
+        best_score, best_size = 0.0, None
+        tried_sizes = set()
+        for scale in scales:
+            tw = max(1, int(round(template.shape[1] * scale)))
+            th = max(1, int(round(template.shape[0] * scale)))
+            if (tw, th) in tried_sizes or tw > search.shape[1] or th > search.shape[0]:
+                continue
+            tried_sizes.add((tw, th))
+            resized = cv2.resize(
+                template, (tw, th),
+                interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC,
+            )
+            result = cv2.matchTemplate(search, resized, cv2.TM_CCOEFF_NORMED)
+            _, score, _, _ = cv2.minMaxLoc(result)
+            if score > best_score:
+                best_score, best_size = float(score), max(tw, th)
+        if best_score >= 0.78 and best_size is not None:
+            units.append((best_score, best_size))
+    if not units:
+        return None
+    units.sort(reverse=True)
+    if len(units) > 1 and max(units[0][1], units[1][1]) <= min(units[0][1], units[1][1]) * 1.5:
+        return max(units[0][1], units[1][1])
+    return units[0][1]
+
+
+def _scenery_mask(shape, ui_unit=None):
+    """Keep stable scenery, scaling UI exclusions to the observed HUD size."""
     h, w = shape
     m = np.full((h, w), 255, np.uint8)
-    m[:int(h * 0.18), :] = 0
-    m[int(h * 0.97):, :] = 0
-    m[:, :int(w * 0.15)] = 0
+    unit = max(0, int(round(ui_unit or 0)))
+    top = min(int(h * 0.4), max(int(h * 0.18), unit * 8))
+    bottom = min(int(h * 0.18), max(int(h * 0.03), unit * 4))
+    left = min(int(w * 0.28), max(int(w * 0.15), unit * 10))
+    right = min(int(w * 0.28), max(int(w * 0.10), unit * 10))
+    m[:top, :] = 0
+    m[h - bottom:, :] = 0
+    m[:, :left] = 0
+    m[:, w - right:] = 0
     m[int(h * 0.38):int(h * 0.68), int(w * 0.38):int(w * 0.62)] = 0
-    m[int(h * 0.72):, int(w * 0.30):int(w * 0.70)] = 0
+    bar_h = min(int(h * 0.4), max(int(h * 0.28), unit * 8))
+    bar_w = min(int(w * 0.75), max(int(w * 0.4), unit * 22))
+    bar_x1 = max(0, w // 2 - bar_w // 2)
+    bar_x2 = min(w, bar_x1 + bar_w)
+    m[h - bar_h:, bar_x1:bar_x2] = 0
     m[int(h * 0.82):int(h * 0.96), int(w * 0.86):] = 0
     return m
 
@@ -680,12 +742,17 @@ class Homing:
         self.matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
         self.ref = None
         self.cal = None
+        self.ref_image = None
+        self.ref_ui_unit = None
+        self.mask_ui_unit = None
+        self.mask_ui_unit_ready = False
 
     def prepare_view(self):
         """Zoom out and set the camera to the top-down homing view."""
         from pynput.mouse import Controller
 
         mouse = Controller()
+        original_position = mouse.position
         deadline = time.monotonic() + 1.0
         while not self.ctx.stopped:
             remaining = deadline - time.monotonic()
@@ -708,30 +775,40 @@ class Homing:
             finally:
                 inp.mouseUp(button="right")
         finally:
-            inp.PAUSE = input_pause
+            try:
+                inp.PAUSE = input_pause
+            finally:
+                mouse.position = original_position
         return True
 
     # ---- home picture + calibration ----------------------------------------------------------------
-    def _features(self, img):
-        return self.orb.detectAndCompute(img, _scenery_mask(img.shape))
+    def _features(self, img, ui_unit=None):
+        return self.orb.detectAndCompute(img, _scenery_mask(img.shape, ui_unit))
 
-    def load(self, route_name):
-        """Load a route's home. False if the route was recorded without one."""
-        png, js = home_paths(route_name)
+    def _set_reference(self, img):
+        self.ref_image = img
+        config = getattr(self.ctx, "config", {})
+        self.ref_ui_unit = _hud_ui_unit(img, config.get("hud", {}))
+        self.ref = self._features(img, self.ref_ui_unit)
+        self.mask_ui_unit = self.ref_ui_unit
+        self.mask_ui_unit_ready = False
+
+    def load(self, route_name, boss=False):
+        """Load a route's first-stage or boss home. False if the requested home is missing."""
+        png, js = home_paths(route_name, boss=boss)
         if not (png.is_file() and js.is_file()):
             return False
         from PIL import Image
 
         with Image.open(png) as im:
-            self.ref = self._features(_work_image(im))
+            self._set_reference(_work_image(im))
         self.cal = json.loads(js.read_text(encoding="utf-8"))
         return True
 
-    def capture(self, route_name):
-        """Stand on home: save its picture, then learn how much the view moves per second of D and W
-        (short steps right, left, forward, back). Returns True if it could see enough scenery."""
+    def capture(self, route_name, boss=False):
+        """Capture a first-stage or boss home and calibrate how the view moves per second of D and W."""
         shot = pyautogui.screenshot()
-        self.ref = self._features(_work_image(shot))
+        self._set_reference(_work_image(shot))
         step = self.cfg["calibration_step_sec"]
         base = self.look()
         self._hold({"d": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
@@ -752,7 +829,8 @@ class Homing:
         if abs(self.cal["x_per_sec_D"]) < 0.005 or abs(self.cal["y_per_sec_W"]) < 0.005:
             self.ctx.log("Calibration: the view barely changed when moving. Pick a home spot with closer scenery.")
             return False
-        png, js = home_paths(route_name, saving=True)
+        png, js = home_paths(route_name, saving=True, boss=boss)
+        png.parent.mkdir(parents=True, exist_ok=True)
         shot.save(png)
         js.write_text(json.dumps(self.cal, indent=1), encoding="utf-8")
         return True
@@ -761,8 +839,17 @@ class Homing:
     def measure(self, img):
         import cv2
 
+        if not getattr(self, "mask_ui_unit_ready", False):
+            hud = getattr(self.ctx, "config", {}).get("hud", {})
+            live_unit = _hud_ui_unit(img, hud)
+            units = [unit for unit in (getattr(self, "ref_ui_unit", None), live_unit) if unit is not None]
+            self.mask_ui_unit = max(units) if units else None
+            ref_image = getattr(self, "ref_image", None)
+            if ref_image is not None:
+                self.ref = self._features(ref_image, self.mask_ui_unit)
+            self.mask_ui_unit_ready = True
         kr, dr = self.ref
-        kc, dc = self._features(img)
+        kc, dc = self._features(img, getattr(self, "mask_ui_unit", None))
         if dr is None or dc is None or len(kc) < 10:
             return {"n": 0, "matches": 0, "x": 0.0, "y": 0.0, "s": 0.0,
                     "spread_x": 0.0, "spread_y": 0.0}
@@ -795,8 +882,12 @@ class Homing:
         }
 
     def _reliable_measurement(self, measure):
+        inliers = measure.get("n", 0)
+        matches = measure.get("matches", inliers)
         return (
-            measure.get("n", 0) >= self.cfg["min_points"]
+            inliers >= self.cfg["min_points"]
+            and matches >= inliers
+            and inliers / max(matches, 1) >= 0.5
             and measure.get("spread_x", 0.0) >= 0.08
             and measure.get("spread_y", 0.0) >= 0.08
         )
@@ -833,6 +924,7 @@ class Homing:
         c = self.cfg
         stuck, prev, start, confirmations = 0, None, time.time(), 0
         forward_calibration_attempted = False
+        weak_near_readings = 0
         last_measure = None
         for move in range(1, c["max_moves"] + 1):
             if self.ctx.stopped:
@@ -846,15 +938,27 @@ class Homing:
             )
             if not self._reliable_measurement(m):
                 confirmations = 0
-                if prev is None or prev > 8:
+                depth = m.get("y", 0.0) if "y_per_sec_W" in self.cal else m.get("s", 0.0)
+                rough_error = abs(m.get("x", 0.0)) / c["tolerance_x"] + abs(depth) / c["tolerance_s"]
+                no_matches = m.get("matches", m.get("n", 0)) == 0
+                if no_matches or rough_error > 8:
+                    weak_near_readings = 0
                     self.ctx.log(
                         "Homing: scenery match is too weak or clustered; jumping forward with Space (W=0.30s)"
                     )
                     self._hold({"w": 0.3, "space": 0.3})
                 else:
-                    self.ctx.log("Homing: scenery briefly lost near home; retrying without jumping")
+                    weak_near_readings += 1
+                    if weak_near_readings >= 3:
+                        self.ctx.log(
+                            "WARNING: scenery matches are too weak near the estimated home position; "
+                            "stopping without moving."
+                        )
+                        return False
+                    self.ctx.log("Homing: weak scenery match near the estimated home; retrying without moving")
                 self.ctx.sleep(c["settle_sec"], exact=True)
                 continue
+            weak_near_readings = 0
             if "y_per_sec_W" not in self.cal and not forward_calibration_attempted:
                 forward_calibration_attempted = True
                 if self._calibrate_forward_y(m):

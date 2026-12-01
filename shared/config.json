@@ -93,13 +93,13 @@
     },
     "home": {
       "tolerance_x": 0.006,
-      "tolerance_s": 0.006,
+      "tolerance_s": 0.015,
       "max_moves": 30,
       "settle_sec": 0.45,
       "min_tap_sec": 0.06,
       "max_tap_sec": 0.6,
       "damping": 0.7,
-      "min_points": 15,
+      "min_points": 30,
       "calibration_step_sec": 0.35
     },
     "stage_timeout_sec": 30,

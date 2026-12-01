@@ -1,13 +1,12 @@
 {
   "match_confidence": 0.85,
   "afk": {
-    "rate_value": 11.0,
-    "location_mode": "fixed",
+    "rate_value": 10.0,
     "location": [
       984,
       958
-    ]
+    ],
+    "location_mode": "fixed"
   },
-  "always_on_top": false,
   "start_delay": 3
 }

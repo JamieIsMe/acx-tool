@@ -9,13 +9,18 @@ is frozen full-screen; drag a box around the thing and press Enter.
 Test: same countdown, then reports whether the image (yours, or the shared one) is found on screen.
 """
 
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
+import numpy as np
 import pyautogui
 from PIL import Image, ImageTk
 
 from core import ROOT, SHARED_DIR, Context, active_profile, load_config, profile_dir
+from icon import IconMatcher
+from modes.mob_farm import DEFAULTS as MOB_FARM_DEFAULTS
+from modes.mob_farm import attack_icon_min_score, attack_icon_paths
 
 DELAY = 5  # seconds to switch to the game after pressing Capture / Test
 
@@ -50,8 +55,8 @@ STEPS = [
     (("mob_farm", "image"), "Leaving combat",
      "After a mob is defeated: crop the leaving-combat banner used to advance to the next mob."),
     (("mob_farm", "enemy_image"), "Mob target icon",
-     "Near a mob: crop the attack icon used to check whether the mob has respawned. Add more PNG variants "
-     "to your profile's images/attack_icons/ folder if needed."),
+     "Near a mob: crop the attack icon used to check whether the mob has respawned. Capture multiple "
+     "variants if the icon changes; Mob Farm checks every PNG in images/attack_icons/."),
 ]
 
 
@@ -69,13 +74,46 @@ def guide_steps(cfg):
     for path, title, hint in STEPS:
         name = _get(cfg, path)
         if isinstance(name, str) and name:
-            out.append({"file": name, "title": title, "hint": hint})
+            out.append({
+                "file": name,
+                "title": title,
+                "hint": hint,
+                "kind": "attack_icons" if path == ("mob_farm", "enemy_image") else "image",
+            })
     return out
 
 
 def own_path(file):
     p = profile_dir()
     return p / "images" / file if p is not None else None
+
+
+def profile_attack_icons(file=None):
+    p = profile_dir()
+    if p is None:
+        return []
+    return [path for path in attack_icon_paths(file) if p == path or p in path.parents]
+
+
+def has_profile_capture(step):
+    if step.get("kind") == "attack_icons":
+        return bool(profile_attack_icons(step["file"])) or has_own(step["file"])
+    return has_own(step["file"])
+
+
+def next_attack_icon_path(file):
+    p = profile_dir()
+    if p is None:
+        return None
+    base = p / "images" / "attack_icons" / Path(file).name
+    if not base.exists():
+        return base
+    index = 2
+    while True:
+        candidate = base.with_name(f"{base.stem}_{index}{base.suffix}")
+        if not candidate.exists():
+            return candidate
+        index += 1
 
 
 def has_own(file):
@@ -196,10 +234,11 @@ class ImageGuide:
             tk.Label(self.frame, text="No template images are set in shared/config.json.", bg=C["panel"],
                      fg=C["muted"], font=f(10)).pack(anchor="w", pady=(6, 0))
             return
-        own = sum(has_own(s["file"]) for s in self.steps)
+        own = sum(has_profile_capture(s) for s in self.steps)
         prof = active_profile()
         self.jump = ttk.Combobox(top, state="readonly", style="Dark.TCombobox", font=f(10), width=24,
-                                 values=[("✓ " if has_own(s["file"]) else "    ") + f"{n + 1}. {s['title']}"
+                                 values=[("✓ " if has_profile_capture(s) else "    ") +
+                                         f"{n + 1}. {s['title']}"
                                          for n, s in enumerate(self.steps)])
         self.jump.current(self.i)
         self.jump.pack(side="right")
@@ -218,13 +257,36 @@ class ImageGuide:
                  font=f(11, "bold")).pack(anchor="w")
         tk.Label(self.frame, text=s["hint"], bg=C["panel"], fg=C["text"], font=f(10), wraplength=520,
                  justify="left").pack(anchor="w", pady=(2, 8))
+        if s.get("kind") == "attack_icons":
+            icons = profile_attack_icons(s["file"])
+            label = ", ".join(path.name for path in icons) if icons else "none captured yet"
+            tk.Label(
+                self.frame, text=f"Your attack-icon variants: {label}", bg=C["panel"], fg=C["muted"],
+                font=f(9), wraplength=520, justify="left",
+            ).pack(anchor="w", pady=(0, 6))
 
         pics = tk.Frame(self.frame, bg=C["panel"])
         pics.pack(fill="x")
         mine = own_path(s["file"])
-        self._picture(pics, "Shared example", SHARED_DIR / "images" / s["file"], "none")
-        self._picture(pics, "Yours", mine if has_own(s["file"]) else None,
-                      "not captured: the shared one is used" if prof else "no profile picked")
+        if s.get("kind") == "attack_icons":
+            icons = profile_attack_icons(s["file"])
+            shared_icons = [
+                path for path in attack_icon_paths(s["file"])
+                if SHARED_DIR == path or SHARED_DIR in path.parents
+            ]
+            self._picture(
+                pics, "Shared example", shared_icons[0] if shared_icons else None,
+                "no shared icon variants",
+            )
+            self._picture(
+                pics, f"Your icons ({len(icons)})",
+                icons[0] if icons else (mine if has_own(s["file"]) else None),
+                "not captured: shared icons are used" if prof else "no profile picked",
+            )
+        else:
+            self._picture(pics, "Shared example", SHARED_DIR / "images" / s["file"], "none")
+            self._picture(pics, "Yours", mine if has_own(s["file"]) else None,
+                          "not captured: the shared one is used" if prof else "no profile picked")
 
         self.msg_lbl = tk.Label(self.frame, text=msg, bg=C["panel"], fg=colour or C["muted"],
                                 font=f(9, "bold"), wraplength=520, justify="left", anchor="w")
@@ -235,6 +297,13 @@ class ImageGuide:
         cap = self.Button(row, "⦿ Capture", self.capture, C["accent"], C["accent_hi"], size=10, padx=14, pady=5)
         cap.pack(side="left")
         cap.set_enabled(bool(prof))
+        if s.get("kind") == "attack_icons":
+            add_icon = self.Button(
+                row, "+ Add variant", lambda: self.capture(add_attack_icon=True),
+                C["field"], C["border"], fg=C["text"], size=10, padx=12, pady=5,
+            )
+            add_icon.pack(side="left", padx=(6, 0))
+            add_icon.set_enabled(bool(prof))
         self.Button(row, "Test", self.test, C["field"], C["border"], fg=C["text"], size=10, padx=14,
                     pady=5).pack(side="left", padx=(6, 0))
         nxt = self.Button(row, "Next ▶", lambda: self.go(self.i + 1), C["field"], C["border"], fg=C["text"],
@@ -284,25 +353,29 @@ class ImageGuide:
         self.say(f"Switch to the game now: {n}…", self.C["orange"])
         self.root.after(1000, lambda: self._countdown(n - 1, then))
 
-    def capture(self):
+    def capture(self, add_attack_icon=False):
         if self.app.busy_capturing or not active_profile():
             return
-        self.app.busy_capturing = True
         step = self.steps[self.i]
+        out = (next_attack_icon_path(step["file"]) if add_attack_icon
+               else own_path(step["file"]))
+        if out is None:
+            return
+        self.app.busy_capturing = True
 
         def grab():
             shot = pyautogui.screenshot()
-            Cropper(self.root, shot, step["title"], lambda img: self._captured(step, img))
+            title = f"{step['title']} variant" if add_attack_icon else step["title"]
+            Cropper(self.root, shot, title, lambda img: self._captured(step, img, out))
 
         self._countdown(DELAY, grab)
 
-    def _captured(self, step, img):
+    def _captured(self, step, img, out):
         self.root.deiconify()
         self.app.busy_capturing = False
         if img is None:
             self.render("Capture cancelled.")
             return
-        out = own_path(step["file"])
         out.parent.mkdir(parents=True, exist_ok=True)
         img.save(out)
         self.app.log(f"Saved your {step['title']} image ({img.width}x{img.height}) to "
@@ -317,26 +390,46 @@ class ImageGuide:
         step = self.steps[self.i]
 
         def look():
+            is_attack_icon_set = step.get("kind") == "attack_icons"
+            which = "the configured image"
             try:
                 cfg = load_config()
-                ctx = Context(cfg)
-                score, box = ctx.locate_multiscale([step["file"]], scales=(1.0,), min_conf=0.0)
-                need = cfg.get("match_confidence", 0.8)
+                if is_attack_icon_set:
+                    paths = attack_icon_paths(step["file"])
+                    need = attack_icon_min_score(
+                        cfg.get("mob_farm", {}).get("enemy_min_score", MOB_FARM_DEFAULTS["enemy_min_score"])
+                    )
+                    matcher = IconMatcher(paths, min_score=need)
+                    screen = np.array(pyautogui.screenshot().convert("L"))
+                    score, box = matcher.find(screen)
+                    which = f"an icon in the active set ({len(paths)} templates)"
+                else:
+                    ctx = Context(cfg)
+                    score, box = ctx.locate_multiscale([step["file"]], scales=(1.0,), min_conf=0.0)
+                    need = cfg.get("match_confidence", 0.8)
             except Exception as e:
                 score, box, need = 0.0, None, 0.8
                 self.app.log(f"Test failed: {type(e).__name__}: {e}", tag="bad")
             self.root.deiconify()
             self.app.busy_capturing = False
-            which = "your" if has_own(step["file"]) else "the shared"
+            if not is_attack_icon_set:
+                which = "your" if has_own(step["file"]) else "the shared"
             if box is None:
-                self.render(f"Couldn't test: {which} image is missing or unreadable.", self.C["red"])
+                if is_attack_icon_set:
+                    result = f"Couldn't test: no match in {which}."
+                else:
+                    result = f"Couldn't test: {which} image is missing, unreadable, or not found."
+                self.render(result, self.C["red"])
             elif score >= need:
-                self.render(f"✓ Found {which} {step['title']} image (match {score:.2f}, needs {need}).",
-                            self.C["green"])
+                if is_attack_icon_set:
+                    result = f"✓ Found {which} (match {score:.2f}, needs {need})."
+                else:
+                    result = f"✓ Found {which} {step['title']} image (match {score:.2f}, needs {need})."
+                self.render(result, self.C["green"])
             else:
                 hint = " Capture your own." if which == "the shared" else " Capture it again."
-                self.render(f"Not found: {which} image's best match is {score:.2f}, needs {need}. Make sure "
+                self.render(f"Not found: {which} best match is {score:.2f}, needs {need}. Make sure "
                             f"the game was showing it.{hint}", self.C["orange"])
-            self.app.log(f"Image test, {step['title']}: match {score:.2f} ({which} image)")
+            self.app.log(f"Image test, {step['title']}: match {score:.2f} ({which})")
 
         self._countdown(DELAY, look)

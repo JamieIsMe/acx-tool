@@ -10,3 +10,4 @@ package/
 shared/images/unranked_cards/
 /AGENTS.md
 local.json
+/tests/__pycache__

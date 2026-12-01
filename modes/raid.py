@@ -23,8 +23,9 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pyautogui
 
-from core import HUD, OPPOSITE, ROOT, Homing, route_path
+from core import HUD, OPPOSITE, ROOT, Homing, data_path, route_path
 from . import Mode, register
 
 
@@ -131,6 +132,12 @@ class RaidMode(Mode):
                 state = self.play_raid(ctx, s, img, current, maps[current]) if current else "BOSS_ONLY"
             elif state == "BOSS_ONLY":
                 state = self.fight_until_results(ctx, s, img)
+            elif state == "AUTO_ATTACK_ERROR":
+                ctx.log("Raid stopped because auto-attack could not be verified in the required state.")
+                break
+            elif state in ("NO_PROGRESS", "TIMEOUT"):
+                ctx.log("Raid stopped because a fight could not be confirmed clear; correct the position or HUD and restart.")
+                break
             elif state == "END":
                 state = self.end_sequence(ctx, s, img)
             elif state == "RECOVER_SOON":
@@ -187,7 +194,6 @@ class RaidMode(Mode):
             if self.hud.setup():  # HUD icons visible = we're in the raid
                 ctx.log("Raid loaded")
                 ctx.sleep(1.0)  # let spawn settle before the route starts
-                self.ensure_auto_attack(ctx, self.settings(ctx))
                 return "RAID"
             ctx.sleep(1.0)
         return "RECOVER"
@@ -207,19 +213,28 @@ class RaidMode(Mode):
         self.card_picked = False
         self.in_boss_stage = self.boss_seen = self.boss_dead = False
         stages_seen = 0
+        floor_number = 1
         cards = s["cards"]
         homing = Homing(ctx, s.get("home"))
+        home_name = Path(m["route"]).stem
         ctx.log("Preparing camera view before homing")
+        if not self.ensure_auto_attack(ctx, s, enabled=False):
+            ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
+            return "AUTO_ATTACK_ERROR"
         if not homing.prepare_view():
+            if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
+                return "AUTO_ATTACK_ERROR"
             return None
-        has_home = homing.load(Path(m["route"]).stem)
+        has_home = homing.load(home_name)
         if not has_home:
             ctx.log("This route has no home spot, so starting from where you spawned. "
                     "Re-record it so random spawns work.")
         else:
             ctx.log("Walking home")
             homing.go_home()
-        self.ensure_auto_attack(ctx, s)
+        if not self.ensure_auto_attack(ctx, s):
+            ctx.log("Cannot confirm auto-attack is on after homing; stopping the raid.")
+            return "AUTO_ATTACK_ERROR"
         for idx, (kind, data) in enumerate(segments):
             if ctx.stopped:
                 return None
@@ -233,30 +248,49 @@ class RaidMode(Mode):
                     ctx.log("Card menu showing before a walk; handling the stage change first")
                     if self.wait_for_stage(ctx, s, img) == "END":
                         return "END"
-                before = self.hud.room_img()
+                before = self.hud.room_img() if 2 <= floor_number <= 4 and not self.in_boss_stage else None
                 self.walk(ctx, data)
-                if not self.hud.changed(before, self.hud.room_img()):
+                if before is not None and not self.hud.changed(before, self.hud.room_img()):
                     ctx.log("Note: room counter didn't change during this walk")
             elif kind == "stage":
                 if self.wait_for_stage(ctx, s, img) == "END":
                     return "END"
                 stages_seen += 1
-                if stages_seen == stages:  # this was the change into the boss stage
+                entering_boss = stages_seen == stages
+                if entering_boss:  # this was the change into the boss stage
                     self.in_boss_stage, self.boss_seen = True, False
                     ctx.log("Boss stage")
+                floor_number = 1
                 ctx.log("Preparing camera view for the new stage")
+                if not self.ensure_auto_attack(ctx, s, enabled=False):
+                    ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
+                    return "AUTO_ATTACK_ERROR"
                 if not homing.prepare_view():
+                    if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
+                        return "AUTO_ATTACK_ERROR"
                     return None
-                if has_home:
+                if entering_boss:
+                    if homing.load(home_name, boss=True):
+                        ctx.log("Walking to the boss home")
+                        homing.go_home()
+                    else:
+                        ctx.log("No boss-specific home saved; continuing from the boss spawn.")
+                elif has_home:
                     ctx.log("Walking home")
                     homing.go_home()
+                if not self.ensure_auto_attack(ctx, s):
+                    ctx.log("Cannot confirm auto-attack is on after homing; stopping the raid.")
+                    return "AUTO_ATTACK_ERROR"
             else:
                 stop_no += 1
                 ctx.log(f"Fight stop {stop_no}/{stops}")
-                self.fight(ctx, s["fight"])
+                result = self.fight(ctx, s["fight"])
+                if result:
+                    return result
+                if not self.in_boss_stage:
+                    floor_number += 1
                 upcoming = [k for k, d in segments[idx + 1:] if k != "walk" or d]
                 if upcoming[:1] != ["stage"]:
-                    ctx.sleep(1.5)  # quick look in case a card menu appears anyway
                     if self.pick_card(ctx, s):
                         self.wait_for_stage(ctx, s, img)
 
@@ -316,11 +350,13 @@ class RaidMode(Mode):
         state = "on" if (sword >= a.get("sword_brightness_on", 205) or glow >= a.get("ring_glow_on", 0.15)) and sword >= 180 else "off"
         return state, box, info
 
-    def ensure_auto_attack(self, ctx, s):
-        """Make sure the Auto attack toggle is on (press its key, fall back to clicking it)."""
+    def ensure_auto_attack(self, ctx, s, enabled=True):
+        """Set the Auto attack toggle (press its key, fall back to clicking it)."""
         a = s.get("auto_attack")
         if not a:
-            return
+            ctx.log("Auto attack is not configured; cannot verify its state.")
+            return False
+        desired = "on" if enabled else "off"
         self._auto_checked = time.time()
         last_info = None
         for attempt in range(3):
@@ -328,19 +364,23 @@ class RaidMode(Mode):
             if state != self._auto_last or attempt > 0:
                 ctx.log(f"Auto attack: {state or 'button not found'} ({info})")
                 self._auto_last = state
-            if state != "off":
-                return
+            if state == desired:
+                return True
+            if state is None:
+                ctx.log(f"Cannot verify auto-attack is {desired}; leaving this step incomplete.")
+                return False
             if attempt > 0 and info == last_info:
                 ctx.log("Auto attack looks unchanged after pressing; not pressing again")
-                return
+                return False
             last_info = info
-            ctx.log("Turning Auto attack on")
+            ctx.log(f"Turning Auto attack {desired}")
             if attempt == 0 and a.get("key"):
                 ctx.press(a["key"])
             else:
                 ctx.click(box[0] + box[2] // 2, box[1] + box[3] // 2)
             ctx.sleep(0.8, exact=True)
-        ctx.log("Couldn't turn Auto attack on")
+        ctx.log(f"Couldn't turn Auto attack {desired}")
+        return False
 
     def wait_for_stage(self, ctx, s, img):
         """Wait for the card and Next Stage UI to clear and the raid HUD to be available.
@@ -358,18 +398,52 @@ class RaidMode(Mode):
                 self.pick_card(ctx, s)
                 continue
             if c.get("confirm_image") and ctx.find(c["confirm_image"]):
-                self.press_next_stage(ctx, c)
+                if self.press_next_stage(ctx, c):
+                    self.card_picked = True
                 continue
             if self.card_picked and self.hud.setup():
                 ctx.log(f"Next stage loaded ({time.time() - start:.0f}s)")
                 ctx.sleep(1.5)  # let spawn and camera settle
-                self.ensure_auto_attack(ctx, s)
                 self.card_picked = False
                 return "OK"
-            ctx.sleep(0.5, exact=True)
+            ctx.sleep(0.15, exact=True)
         ctx.log("Next stage not detected in time; continuing anyway")
         self.card_picked = False
         return "TIMEOUT"
+
+    def play_recorded_stage(self, ctx, s, img, events):
+        """Replay a recorded stage's inputs, then handle its card and next-stage UI."""
+        segments = _split(events) + [("stage", None)]
+        self.card_picked = False
+        for idx, (kind, data) in enumerate(segments):
+            if ctx.stopped:
+                return "STOP"
+            if self.raid_over(ctx, img):
+                return "END"
+            if kind == "walk":
+                if not data:
+                    continue
+                cards = s["cards"]
+                if ctx.locate_box(cards["title_image"]) or ctx.find(cards.get("confirm_image")):
+                    result = self.wait_for_stage(ctx, s, img)
+                    if result != "OK":
+                        return result
+                self.walk(ctx, data)
+            elif kind == "fight":
+                result = self.fight(
+                    ctx, s["fight"], end_check=lambda: self.raid_over(ctx, img, quick=True)
+                )
+                if result:
+                    return result
+                upcoming = [k for k, d in segments[idx + 1:] if k != "walk" or d]
+                if upcoming[:1] != ["stage"]:
+                    if self.pick_card(ctx, s):
+                        result = self.wait_for_stage(ctx, s, img)
+                        if result != "OK":
+                            return result
+            else:
+                return self.wait_for_stage(ctx, s, img)
+        return "OK"
 
     def press_next_stage(self, ctx, c):
         ctx.log("Clicking Next Stage")
@@ -385,6 +459,7 @@ class RaidMode(Mode):
         title = ctx.locate_box(c["title_image"])
         if not title:
             return False
+        self.move_mouse_to_side()
         ctx.sleep(0.8)  # let the cards finish animating in
 
         # Where each card is, by position relative to the "Choose a card" title (raid.cards.slot_dx: one
@@ -402,8 +477,8 @@ class RaidMode(Mode):
             ctx.click(*target, method=attempt - 1)
             # Success = the Next Stage button shows up. The card menu may close a moment before it does.
             menu_closed_at = None
-            for _ in range(16):
-                ctx.sleep(0.5, exact=True)
+            for _ in range(40):
+                ctx.sleep(0.2, exact=True)
                 if c.get("confirm_image") and ctx.find(c["confirm_image"]):
                     ctx.log("Card picked")
                     self.card_picked = True
@@ -416,8 +491,8 @@ class RaidMode(Mode):
                         ctx.log("Card menu closed but no Next Stage button seen")
                         self.card_picked = True
                         return True
-                elif menu_closed_at is None and _ >= 7:
-                    break  # menu still open after ~4s: the click didn't register
+                elif menu_closed_at is None and _ >= 15:
+                    break  # menu still open after ~3s: the click didn't register
             ctx.log("Card click didn't register; retrying")
         ctx.log("Couldn't pick a card after 3 tries; check images/card_title.png and next_stage.png")
         return False
@@ -447,6 +522,8 @@ class RaidMode(Mode):
             if r == "END":
                 ctx.log(f"Boss beaten after {time.time() - start:.0f}s")
                 return "END"
+            if r:
+                return r
             ctx.sleep(1.0)
         if not ctx.stopped:
             ctx.log("Raid timed out")
@@ -498,7 +575,8 @@ class RaidMode(Mode):
             if end_check and (ctx.find(cards_cfg["title_image"]) or ctx.find(cards_cfg.get("confirm_image"))):
                 break  # card menu / Next Stage: let the caller handle it
             if now - start > f["max_seconds"]:
-                ctx.log("Fight stop hit max time; moving on")
+                ctx.log("WARNING: fight stop timed out before confirming the room clear.")
+                result = "TIMEOUT"
                 break
             if now - self._auto_checked > raid_s.get("auto_attack", {}).get("check_every_sec", 10):
                 self.ensure_auto_attack(ctx, raid_s)
@@ -507,7 +585,7 @@ class RaidMode(Mode):
             if self.in_boss_stage and not zero:
                 self.boss_seen = True  # the boss (or its adds) is on the counter
             if now - start > f["min_seconds"] and zero:
-                if self.in_boss_stage or end_check:
+                if self.in_boss_stage:
                     # 0 before the boss has appeared isn't a win: wait for it to show up first
                     if self.boss_seen or now - start > f.get("boss_spawn_wait_sec", 20):
                         self.boss_dead = True
@@ -516,14 +594,16 @@ class RaidMode(Mode):
                         break
                     last_change = now
                 else:
-                    ctx.log(f"Room clear ({now - start:.0f}s)")
+                    self.move_mouse_to_side()
+                    ctx.log(f"Room clear: all enemies defeated ({now - start:.0f}s)")
                     break
             elif hud.changed(prev, cur):
                 prev, last_change = cur, now  # a kill (or spawn) happened
             elif now - last_change > f["stall_seconds"]:
-                if si >= len(pattern):  # searched everywhere nearby: go back and start over
-                    self.walk_back(ctx, moves)
-                    moves, si = [], 0
+                if si >= len(pattern):
+                    ctx.log("WARNING: enemies counter didn't change after a full search; stopping to avoid wandering.")
+                    result = "NO_PROGRESS"
+                    break
                 key, secs = pattern[si]
                 si += 1
                 ctx.hold(key, secs)
@@ -534,6 +614,11 @@ class RaidMode(Mode):
         if return_home and moves:
             self.walk_back(ctx, moves)
         return result
+
+    @staticmethod
+    def move_mouse_to_side():
+        _, height = pyautogui.size()
+        pyautogui.moveTo(5, height // 2, duration=0)
 
     def walk_back(self, ctx, moves):
         if moves:

@@ -1,4 +1,4 @@
-"""Unit and synthetic acceptance tests for IconMatcher and MobFarmMode."""
+"""Unit and synthetic acceptance tests for the application."""
 
 import json
 import queue
@@ -45,11 +45,12 @@ _install_input_stubs()
 import core  # noqa: E402
 import main  # noqa: E402
 from icon import IconMatcher  # noqa: E402
-from onboarding import guide_steps  # noqa: E402
+from onboarding import guide_steps, next_attack_icon_path  # noqa: E402
 from modes.afk import AFKMode, click_interval_seconds, normalize_click_rate  # noqa: E402
 from modes import mob_farm  # noqa: E402
-from modes.raid import RaidMode  # noqa: E402
+from modes.raid import RaidMode, load_route  # noqa: E402
 from modes.record_route import RecordRouteMode  # noqa: E402
+from modes import record_route  # noqa: E402
 
 
 class FakeCtx:
@@ -94,6 +95,50 @@ class FakeCtx:
 
 
 class TestRaidStageTransition(unittest.TestCase):
+    def test_room_counter_check_skips_floor_one_and_boss(self):
+        raid = RaidMode()
+        raid.ensure_auto_attack = mock.Mock(return_value=True)
+        raid.raid_over = mock.Mock(return_value=False)
+        raid.hud = mock.Mock()
+        raid.hud.changed.return_value = False
+        raid.wait_for_stage = mock.Mock(return_value="OK")
+        raid.walk = mock.Mock()
+        raid.fight = mock.Mock(return_value=None)
+        raid.pick_card = mock.Mock(return_value=False)
+        raid.fight_until_results = mock.Mock(return_value="DONE")
+        ctx = types.SimpleNamespace(
+            stopped=False, log=mock.Mock(), locate_box=mock.Mock(return_value=None),
+            find=mock.Mock(return_value=None),
+        )
+        segments = [
+            ("walk", [(0, "down", "w")]), ("fight", None),
+            ("walk", [(0, "down", "w")]), ("fight", None),
+            ("walk", [(0, "down", "w")]), ("fight", None),
+            ("walk", [(0, "down", "w")]), ("fight", None),
+            ("stage", None),
+            ("walk", [(0, "down", "w")]), ("fight", None),
+        ]
+        settings = {
+            "reuse_first_stage": False, "stages_per_raid": 1,
+            "cards": {"title_image": "title", "confirm_image": "next"}, "fight": {},
+        }
+
+        with mock.patch("modes.raid.load_route", return_value=segments), \
+                mock.patch("modes.raid.Homing") as homing_class:
+            homing_class.return_value.prepare_view.return_value = True
+            homing_class.return_value.load.return_value = True
+            result = raid.play_raid(ctx, settings, {}, "Marines", {"route": "Marines"})
+
+        self.assertEqual(result, "DONE")
+        self.assertEqual(
+            ctx.log.call_args_list.count(
+                mock.call("Note: room counter didn't change during this walk")
+            ),
+            3,
+        )
+        self.assertEqual(raid.hud.room_img.call_count, 6)
+        self.assertEqual(raid.hud.changed.call_count, 3)
+
     def test_stage_load_does_not_require_room_counter_change(self):
         mode = RaidMode.__new__(RaidMode)
         mode.card_picked = True
@@ -128,7 +173,126 @@ class TestRaidStageTransition(unittest.TestCase):
         self.assertFalse(mode.card_picked)
         mode.hud.room_img.assert_not_called()
         mode.hud.changed.assert_not_called()
-        mode.ensure_auto_attack.assert_called_once()
+        mode.ensure_auto_attack.assert_not_called()
+
+    def test_recorded_stage_replays_inputs_then_advances(self):
+        raid = RaidMode()
+        raid.raid_over = mock.Mock(return_value=False)
+        raid.walk = mock.Mock()
+        raid.fight = mock.Mock()
+        raid.fight.return_value = None
+        raid.pick_card = mock.Mock(return_value=False)
+        raid.wait_for_stage = mock.Mock(return_value="OK")
+        ctx = types.SimpleNamespace(
+            stopped=False, locate_box=mock.Mock(return_value=None), find=mock.Mock(return_value=None),
+            sleep=mock.Mock(), log=mock.Mock(),
+        )
+        settings = {"cards": {"title_image": "title", "confirm_image": "confirm"}, "fight": {}}
+        events = [
+            [0.0, "down", "w"], [0.3, "up", "w"], [0.4, "fight"],
+            [1.0, "down", "a"], [1.2, "up", "a"],
+        ]
+
+        result = raid.play_recorded_stage(ctx, settings, {}, events)
+
+        self.assertEqual(result, "OK")
+        self.assertEqual(raid.walk.call_count, 2)
+        raid.fight.assert_called_once()
+        self.assertEqual(raid.fight.call_args[0][:2], (ctx, {}))
+        self.assertTrue(callable(raid.fight.call_args[1]["end_check"]))
+        raid.wait_for_stage.assert_called_once_with(ctx, settings, {})
+        ctx.sleep.assert_not_called()
+
+    def test_fight_stops_after_search_finds_no_counter_progress(self):
+        raid = RaidMode()
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud.enemies_zero.return_value = False
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        raid.settings = mock.Mock(return_value={
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "next"},
+        })
+        raid._auto_checked = 0.0
+        raid.in_boss_stage = False
+        clock = [0.0]
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            sleep=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True,
+            hold=lambda key, seconds: clock.__setitem__(0, clock[0] + seconds),
+            log=mock.Mock(),
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "max_seconds": 60, "min_seconds": 0, "stall_seconds": 0.1,
+                "search_step_sec": 0.1, "search_pause_sec": 0, "max_search_steps": 1,
+            })
+
+        self.assertEqual(result, "NO_PROGRESS")
+        ctx.log.assert_any_call(
+            "WARNING: enemies counter didn't change after a full search; stopping to avoid wandering."
+        )
+
+    def test_recorded_stage_fight_clear_is_not_mistaken_for_boss_clear(self):
+        raid = RaidMode()
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud.enemies_zero.return_value = True
+        raid.ensure_auto_attack = mock.Mock()
+        raid.settings = mock.Mock(return_value={
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "next"},
+        })
+        raid._auto_checked = 0.0
+        raid.in_boss_stage = False
+        raid.boss_dead = False
+        raid.move_mouse_to_side = mock.Mock()
+        ctx = types.SimpleNamespace(
+            stopped=False, find=mock.Mock(return_value=None), sleep=mock.Mock(), log=mock.Mock()
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=[0.0, 3.0]):
+            result = raid.fight(
+                ctx, {"min_seconds": 2, "max_seconds": 60, "stall_seconds": 6,
+                      "search_step_sec": 0.5, "search_pause_sec": 2, "max_search_steps": 10},
+                end_check=lambda: False,
+            )
+
+        self.assertIsNone(result)
+        ctx.log.assert_any_call("Room clear: all enemies defeated (3s)")
+        self.assertFalse(raid.boss_dead)
+        raid.move_mouse_to_side.assert_called_once_with()
+
+    def test_reuse_first_stage_preserves_empty_stage_groups(self):
+        events = [
+            [0.0, "down", "w"], [0.3, "up", "w"], [0.4, "fight"], [1.0, "stage"],
+            [1.0, "stage"], [1.0, "stage"],
+            [2.0, "down", "d"], [2.3, "up", "d"], [2.4, "fight"],
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            route_file = Path(directory) / "route.json"
+            route_file.write_text(json.dumps({"events": events}), encoding="utf-8")
+            with mock.patch("modes.raid.route_path", return_value=route_file):
+                segments = load_route("route", reuse_first_stage=True, stages=3)
+
+        self.assertEqual(sum(kind == "stage" for kind, _ in segments), 3)
+        forward_walks = [data for kind, data in segments if kind == "walk" and data]
+        self.assertEqual(sum(any(event[2] == "w" for event in walk) for walk in forward_walks), 3)
+        self.assertEqual(sum(any(event[2] == "d" for event in walk) for walk in forward_walks), 1)
+
+
+class TestHUD(unittest.TestCase):
+    def test_enemies_zero_matches_small_ui_scale_changes(self):
+        hud = core.HUD.__new__(core.HUD)
+        hud.cfg = {"zero_confidence": 0.99}
+        hud._zero = np.random.RandomState(3).randint(0, 256, (10, 10), dtype=np.uint8)
+        scaled_zero = cv2.resize(hud._zero, (12, 12), interpolation=cv2.INTER_LINEAR)
+        screenshot = np.zeros((20, 20), dtype=np.uint8)
+        screenshot[4:16, 5:17] = scaled_zero
+
+        self.assertTrue(hud.enemies_zero(screenshot))
 
 
 class TestContextClick(unittest.TestCase):
@@ -216,6 +380,7 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
             ("afk", "location"), ("afk", "show_location"),
         }
         self.assertTrue(paths.isdisjoint(main.COMMON_SETTINGS))
+        self.assertEqual(paths, main.HIDDEN_SETTINGS)
 
         app = main.App.__new__(main.App)
         app.settings_fields = []
@@ -226,12 +391,46 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
                 mock.patch.object(main.App, "_settings_row",
                                   side_effect=lambda _, path, *_args: visible.append(tuple(path))):
             app.settings_show_all = False
-            app._settings_section(parent, values, ("afk",), set())
+            app._settings_section(parent, values, ("afk",), paths)
             self.assertEqual(visible, [])
             app.settings_show_all = True
             app._settings_section(parent, values, ("afk",), set())
 
         self.assertEqual(set(visible), {("afk", key) for key in values})
+
+    def test_settings_sections_use_friendly_headings(self):
+        app = main.App.__new__(main.App)
+        app.settings_fields = []
+        app.settings_show_all = True
+        headings = []
+        values = {
+            "start_delay": 5,
+            "afk": {"extra_key": None},
+            "hud": {"enemies_icon": "hud.png"},
+            "mob_farm": {"image": "combat.png"},
+            "raid": {
+                "stages_per_raid": 3,
+                "maps": {"Marines": "Marines"},
+                "images": {"open_raids": "open.png"},
+                "fight": {"max_seconds": 120},
+                "cards": {"title_image": "cards.png"},
+                "end": {"max_seconds": 120},
+                "home": {"max_moves": 30},
+                "auto_attack": {"key": "t"},
+            },
+        }
+
+        with mock.patch.object(
+            main.tk, "Label", side_effect=lambda *args, **kwargs: (
+                headings.append(kwargs["text"]) or mock.Mock()
+            )
+        ), mock.patch.object(main.App, "_settings_row"):
+            app._settings_section(mock.Mock(), values, (), set())
+
+        self.assertEqual(set(headings), {
+            "General", "Auto-clicker", "HUD", "Mob Farm", "Raid", "Maps", "Images",
+            "Fight", "Cards", "End", "Homing", "Auto Attack",
+        })
 
     def test_start_delay_can_be_overridden_in_a_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -289,6 +488,16 @@ class TestAutoClicker(unittest.TestCase):
         self.assertEqual(click_interval_seconds({"rate_unit": "cps", "rate_value": 21}), 0.05)
         self.assertEqual(normalize_click_rate(49, "ms"), 50)
         self.assertEqual(normalize_click_rate(21, "cps"), 20)
+
+    def test_status_message_is_packed_only_when_first_shown(self):
+        app = main.App.__new__(main.App)
+        app.autoclicker_message = mock.Mock()
+        app.autoclicker_message_visible = False
+
+        app._show_autoclicker_message("Saved settings.", main.C["green"])
+        app._show_autoclicker_message("Saved again.", main.C["green"])
+
+        self.assertEqual(app.autoclicker_message.pack.call_count, 1)
 
     def test_changing_rate_units_preserves_click_interval(self):
         app = main.App.__new__(main.App)
@@ -531,6 +740,14 @@ class TestRaidHomeActions(unittest.TestCase):
 
         self.assertEqual(result, "DONE")
         self.assertTrue(raid.in_boss_stage)
+        raid.ensure_auto_attack.assert_has_calls([
+            mock.call(ctx, settings, enabled=False),
+            mock.call(ctx, settings),
+            mock.call(ctx, settings, enabled=False),
+            mock.call(ctx, settings),
+            mock.call(ctx, settings, enabled=False),
+            mock.call(ctx, settings),
+        ])
         raid.wait_for_stage.assert_has_calls([mock.call(ctx, settings, {}), mock.call(ctx, settings, {})])
         self.assertEqual(homing_class.return_value.method_calls, [
             mock.call.prepare_view(),
@@ -539,12 +756,28 @@ class TestRaidHomeActions(unittest.TestCase):
             mock.call.prepare_view(),
             mock.call.go_home(),
             mock.call.prepare_view(),
+            mock.call.load("Marines", boss=True),
             mock.call.go_home(),
         ])
 
     def test_homing_view_scrolls_then_moves_down_under_right_click(self):
         ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True), _nudge=mock.Mock())
-        mouse = mock.Mock()
+        class FakeMouse:
+            def __init__(self):
+                self._position = (320, 240)
+                self.position_writes = []
+                self.scroll = mock.Mock()
+
+            @property
+            def position(self):
+                return self._position
+
+            @position.setter
+            def position(self, value):
+                self.position_writes.append(value)
+                self._position = value
+
+        mouse = FakeMouse()
         input_mock = mock.Mock()
         clock = iter((0.0, 0.1, 0.2, 1.0))
         homing = core.Homing.__new__(core.Homing)
@@ -562,12 +795,15 @@ class TestRaidHomeActions(unittest.TestCase):
         self.assertEqual(sum(call.args[1] for call in ctx._nudge.call_args_list), 2000)
         input_mock.mouseUp.assert_called_once_with(button="right")
         self.assertEqual(input_mock.PAUSE, 0.02)
+        self.assertEqual(mouse.position_writes, [(320, 240)])
 
     def test_record_route_prepares_view_before_capturing_home(self):
-        ctx = types.SimpleNamespace(option="Marines", config={"raid": {"cards": {}}}, log=mock.Mock())
+        ctx = types.SimpleNamespace(option="Marines", config={"raid": {"cards": {}}},
+                                    log=mock.Mock(), stopped=False)
 
         with mock.patch("modes.record_route.Homing") as homing_class, \
-                mock.patch("modes.record_route.HUD"):
+                mock.patch("modes.record_route.HUD"), \
+                mock.patch.object(record_route.RaidMode, "ensure_auto_attack", return_value=True):
             homing_class.return_value.capture.return_value = False
             RecordRouteMode().run(ctx)
 
@@ -576,8 +812,323 @@ class TestRaidHomeActions(unittest.TestCase):
             mock.call.capture("Marines"),
         ])
 
+    def test_boss_f6_captures_separate_home_before_recording_checkpoint(self):
+        class FakeListener:
+            def __init__(self, on_press, on_release):
+                self.on_press = on_press
+                self.on_release = on_release
+                self.stopped = False
+
+            def start(self):
+                def tap(key):
+                    self.on_press(key)
+                    self.on_release(key)
+
+                movement = lambda key: types.SimpleNamespace(char=key)
+                for key in ("w", "a", "d"):
+                    tap(movement(key))
+                    self.on_press(record_route.keyboard.Key.f7)
+                self.on_press(record_route.keyboard.Key.f6)
+                tap(movement("w"))
+                self.on_press(record_route.keyboard.Key.f6)
+
+            def stop(self):
+                self.stopped = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ctx = types.SimpleNamespace(
+                option="Marines",
+                config={"raid": {
+                    "cards": {"confirm_image": "next"}, "images": {}, "home": {},
+                    "stages_per_raid": 3, "reuse_first_stage": True,
+                }},
+                stopped=False, log=mock.Mock(), sleep=mock.Mock(return_value=True),
+            )
+            home_png, home_json = root / "Marines_home.png", root / "Marines_home.json"
+
+            with mock.patch("modes.record_route.Homing") as homing_class, \
+                    mock.patch("modes.record_route.HUD") as hud_class, \
+                    mock.patch("modes.record_route.keyboard.Listener", FakeListener), \
+                    mock.patch("modes.record_route.home_paths", return_value=(home_png, home_json)), \
+                    mock.patch("modes.record_route.save_dir", return_value=root), \
+                    mock.patch.object(record_route.RaidMode, "ensure_auto_attack") as ensure_auto_attack:
+                homing_class.return_value.prepare_view.return_value = True
+                homing_class.return_value.capture.return_value = True
+                homing_class.return_value.go_home.return_value = True
+                hud_class.return_value.setup.return_value = True
+
+                RecordRouteMode().run(ctx)
+
+            homing_class.return_value.capture.assert_has_calls([
+                mock.call("Marines"),
+                mock.call("Marines", boss=True),
+            ])
+            route = json.loads((root / "Marines" / "Marines.json").read_text(encoding="utf-8"))
+            self.assertEqual(sum(event[1] == "stage" for event in route["events"]), 3)
+            self.assertEqual(sum(event[1] == "fight" for event in route["events"]), 1)
+            self.assertEqual(
+                [(call.args, call.kwargs) for call in ensure_auto_attack.call_args_list
+                 if call.args],
+                [
+                    ((ctx, ctx.config["raid"]), {"enabled": False}),
+                    ((ctx, ctx.config["raid"]), {}),
+                    ((ctx, ctx.config["raid"]), {"enabled": False}),
+                    ((ctx, ctx.config["raid"]), {}),
+                ],
+            )
+
+    def test_card_title_triggers_automatic_stage_one_card_handling(self):
+        class FakeListener:
+            def __init__(self, on_press, on_release):
+                self.on_press = on_press
+                self.on_release = on_release
+
+            def start(self):
+                movement = types.SimpleNamespace(char="w")
+                self.on_press(movement)
+                self.on_release(movement)
+
+            def stop(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ctx = types.SimpleNamespace(
+                option="Marines",
+                config={"raid": {
+                    "cards": {"title_image": "card_title", "confirm_image": "next"},
+                    "images": {}, "home": {}, "stages_per_raid": 3, "reuse_first_stage": True,
+                }},
+                stopped=False, log=mock.Mock(), find=mock.Mock(return_value=None),
+                locate_box=mock.Mock(side_effect=[(10, 10, 20, 10), None]),
+            )
+            sleep_count = [0]
+
+            def sleep(*args, **kwargs):
+                sleep_count[0] += 1
+                if sleep_count[0] >= 2:
+                    ctx.stopped = True
+                return True
+
+            ctx.sleep = mock.Mock(side_effect=sleep)
+            with mock.patch("modes.record_route.Homing") as homing_class, \
+                    mock.patch("modes.record_route.HUD") as hud_class, \
+                    mock.patch("modes.record_route.keyboard.Listener", FakeListener), \
+                    mock.patch("modes.record_route.home_paths", return_value=(root / "home.png", root / "home.json")), \
+                    mock.patch("modes.record_route.save_dir", return_value=root), \
+                    mock.patch.object(record_route.RaidMode, "wait_for_stage", return_value="OK") as wait_for_stage, \
+                    mock.patch.object(record_route.RaidMode, "play_recorded_stage", return_value="OK") as play_stage, \
+                    mock.patch.object(record_route.RaidMode, "ensure_auto_attack"):
+                homing_class.return_value.prepare_view.return_value = True
+                homing_class.return_value.capture.return_value = True
+                homing_class.return_value.go_home.return_value = True
+                hud_class.return_value.setup.return_value = True
+                hud_class.return_value.room_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+
+                RecordRouteMode().run(ctx)
+
+            wait_for_stage.assert_called_once()
+            self.assertEqual(play_stage.call_count, 2)
+            ctx.log.assert_any_call("Card menu detected; taking over card selection and advancing to Stage 2.")
+
+    def test_recording_logs_when_counter_returns_to_zero_after_fight_stop(self):
+        class FakeListener:
+            def __init__(self, on_press, on_release):
+                self.on_press = on_press
+                self.on_release = on_release
+
+            def start(self):
+                movement = types.SimpleNamespace(char="w")
+                self.on_press(movement)
+                self.on_release(movement)
+                self.on_press(record_route.keyboard.Key.f6)
+                self.on_release(record_route.keyboard.Key.f6)
+
+            def stop(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ctx = types.SimpleNamespace(
+                option="Marines",
+                config={"raid": {
+                    "cards": {"confirm_image": None}, "images": {}, "home": {},
+                    "stages_per_raid": 3, "reuse_first_stage": True,
+                }},
+                stopped=False, log=mock.Mock(),
+            )
+            sleep_count = [0]
+
+            def sleep(*args, **kwargs):
+                sleep_count[0] += 1
+                if sleep_count[0] >= 3:
+                    ctx.stopped = True
+                return True
+
+            ctx.sleep = mock.Mock(side_effect=sleep)
+            hud_frames = [np.zeros((1, 1), dtype=np.uint8)] * 2
+            with mock.patch("modes.record_route.Homing") as homing_class, \
+                    mock.patch("modes.record_route.HUD") as hud_class, \
+                    mock.patch("modes.record_route.keyboard.Listener", FakeListener), \
+                    mock.patch("modes.record_route.home_paths", return_value=(root / "home.png", root / "home.json")), \
+                    mock.patch("modes.record_route.save_dir", return_value=root), \
+                    mock.patch("modes.record_route.time.time", side_effect=[i * 0.6 for i in range(1, 200)]), \
+                    mock.patch.object(record_route.RaidMode, "ensure_auto_attack"):
+                homing_class.return_value.prepare_view.return_value = True
+                homing_class.return_value.capture.return_value = True
+                homing_class.return_value.go_home.return_value = True
+                hud_class.return_value.setup.return_value = True
+                hud_class.return_value.enemies_img.side_effect = hud_frames
+                hud_class.return_value.enemies_zero.side_effect = [False, True]
+
+                RecordRouteMode().run(ctx)
+
+            self.assertIn(
+                mock.call("Room clear: all enemies defeated after fight stop #1."),
+                ctx.log.call_args_list,
+            )
+
+class TestRaidAutoAttack(unittest.TestCase):
+    def test_card_selection_moves_mouse_away_before_clicking(self):
+        raid = RaidMode()
+        events = []
+        ctx = types.SimpleNamespace(
+            locate_box=mock.Mock(side_effect=lambda image: events.append("title") or (10, 10, 20, 10)),
+            find=mock.Mock(side_effect=lambda image: events.append("confirm") or (1, 1, 10, 10)),
+            sleep=mock.Mock(),
+            click=mock.Mock(side_effect=lambda *args, **kwargs: events.append("card click")),
+            log=mock.Mock(),
+        )
+        raid.move_mouse_to_side = mock.Mock(side_effect=lambda: events.append("mouse away"))
+        raid.press_next_stage = mock.Mock(return_value=True)
+
+        with mock.patch("modes.raid.random.randint", return_value=0):
+            picked = raid.pick_card(ctx, {
+                "cards": {"title_image": "title", "confirm_image": "confirm",
+                          "slot_dx": [0.5, 1.5], "slot_dy": 2},
+            })
+
+        self.assertTrue(picked)
+        self.assertLess(events.index("mouse away"), events.index("card click"))
+
+    def test_auto_attack_can_be_set_to_the_requested_state(self):
+        raid = RaidMode()
+        raid._auto_last = "unchecked"
+        raid.auto_attack_state = mock.Mock(side_effect=[
+            ("on", (1, 2, 3, 4), "on"),
+            ("off", (1, 2, 3, 4), "off"),
+        ])
+        ctx = types.SimpleNamespace(press=mock.Mock(), click=mock.Mock(), sleep=mock.Mock(),
+                                    log=mock.Mock())
+
+        self.assertTrue(raid.ensure_auto_attack(ctx, {"auto_attack": {"key": "t"}}, enabled=False))
+
+        ctx.press.assert_called_once_with("t")
+        ctx.click.assert_not_called()
+        raid.auto_attack_state.assert_has_calls([mock.call(ctx, {"key": "t"})] * 2)
+
+    def test_auto_attack_state_must_be_confirmed(self):
+        raid = RaidMode()
+        raid._auto_last = "unchecked"
+        raid.auto_attack_state = mock.Mock(return_value=(None, None, "button hidden"))
+        ctx = types.SimpleNamespace(press=mock.Mock(), click=mock.Mock(), sleep=mock.Mock(),
+                                    log=mock.Mock())
+
+        self.assertFalse(raid.ensure_auto_attack(ctx, {"auto_attack": {"key": "t"}}, enabled=False))
+        ctx.press.assert_not_called()
+
+    def test_play_raid_confirms_off_before_homing_and_on_after(self):
+        raid = RaidMode()
+        events = []
+        raid.ensure_auto_attack = mock.Mock(
+            side_effect=lambda *args, **kwargs: events.append(
+                "off" if kwargs.get("enabled") is False else "on"
+            ) or True
+        )
+        raid.raid_over = mock.Mock(return_value=False)
+        raid.fight_until_results = mock.Mock(return_value="DONE")
+        ctx = types.SimpleNamespace(stopped=False, log=mock.Mock())
+        settings = {"reuse_first_stage": False, "stages_per_raid": 3, "cards": {}}
+        homing = mock.Mock()
+        homing.prepare_view.side_effect = lambda: events.append("prepare view") or True
+        homing.load.side_effect = lambda *args, **kwargs: events.append("load home") or True
+        homing.go_home.side_effect = lambda: events.append("home") or True
+
+        with mock.patch("modes.raid.load_route", return_value=[]), \
+                mock.patch("modes.raid.Homing", return_value=homing):
+            result = raid.play_raid(ctx, settings, {}, "Marines", {"route": "Marines"})
+
+        self.assertEqual(result, "DONE")
+        self.assertEqual(events, ["off", "prepare view", "load home", "home", "on"])
+
+    def test_play_raid_does_not_home_when_auto_attack_off_is_unconfirmed(self):
+        raid = RaidMode()
+        raid.ensure_auto_attack = mock.Mock(return_value=False)
+        ctx = types.SimpleNamespace(stopped=False, log=mock.Mock())
+        settings = {"reuse_first_stage": False, "stages_per_raid": 3, "cards": {}}
+
+        with mock.patch("modes.raid.load_route", return_value=[]), \
+                mock.patch("modes.raid.Homing") as homing_class:
+            result = raid.play_raid(ctx, settings, {}, "Marines", {"route": "Marines"})
+
+        self.assertEqual(result, "AUTO_ATTACK_ERROR")
+        homing_class.return_value.prepare_view.assert_not_called()
+
+    def test_remembered_button_resolves_image_paths(self):
+        raid = RaidMode()
+        raid._auto_box = (10, 10, 20, 20)
+        ctx = types.SimpleNamespace(
+            grab=mock.Mock(side_effect=[
+                np.zeros((20, 20), dtype=np.uint8),
+                np.zeros((40, 40, 3), dtype=np.uint8),
+            ]),
+            log=mock.Mock(),
+        )
+        images = {"off_image": "off.png", "on_image": "on.png"}
+
+        with mock.patch("modes.raid.data_path", return_value=Path("template.png")) as data_path, \
+                mock.patch("cv2.imread", return_value=np.zeros((20, 20), dtype=np.uint8)), \
+                mock.patch("cv2.resize", side_effect=lambda image, size: image), \
+                mock.patch("cv2.matchTemplate", return_value=np.array([[0.95]])), \
+                mock.patch("cv2.cvtColor", return_value=np.zeros((40, 40, 3), dtype=np.uint8)), \
+                mock.patch("PIL.Image.fromarray"):
+            raid.auto_attack_state(ctx, images)
+
+        data_path.assert_has_calls([
+            mock.call("images", "off.png"),
+            mock.call("images", "on.png"),
+        ])
+
 
 class TestHoming(unittest.TestCase):
+    def test_boss_capture_saves_separate_profile_home_files(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = dict(core.HOME_DEFAULTS)
+        homing.ctx = types.SimpleNamespace(sleep=mock.Mock(return_value=True), log=mock.Mock())
+        homing._features = mock.Mock(return_value="features")
+        homing._reliable_measurement = mock.Mock(return_value=True)
+        homing._hold = mock.Mock()
+        homing.look = mock.Mock(side_effect=[
+            {"x": 0.0, "y": 0.0, "s": 0.0},
+            {"x": 0.1, "y": 0.0, "s": 0.0},
+            {"x": 0.0, "y": 0.1, "s": 0.0},
+        ])
+        shot = mock.Mock()
+
+        with tempfile.TemporaryDirectory() as directory:
+            boss_home = Path(directory) / "routes" / "Marines"
+            png, calibration = boss_home / "Marines_home_boss.png", boss_home / "Marines_home_boss.json"
+            with mock.patch.object(core.pyautogui, "screenshot", return_value=shot), \
+                    mock.patch("core._work_image", return_value=np.zeros((100, 100), dtype=np.uint8)), \
+                    mock.patch("core.home_paths", return_value=(png, calibration)) as paths:
+                self.assertTrue(homing.capture("Marines", boss=True))
+
+            paths.assert_called_once_with("Marines", saving=True, boss=True)
+            self.assertTrue(boss_home.is_dir())
+            shot.save.assert_called_once_with(png)
+            self.assertIn("x_per_sec_D", json.loads(calibration.read_text(encoding="utf-8")))
+
     def test_scenery_mask_excludes_ui_and_character_but_keeps_world(self):
         mask = core._scenery_mask((1000, 1600))
 
@@ -587,6 +1138,34 @@ class TestHoming(unittest.TestCase):
         self.assertEqual(mask[500, 800], 0)
         self.assertEqual(mask[500, 1400], 255)
 
+    def test_scenery_mask_expands_ui_exclusions_for_larger_hud(self):
+        mask = core._scenery_mask((1000, 1600), ui_unit=30)
+
+        self.assertEqual(mask[200, 800], 0)
+        self.assertEqual(mask[500, 1400], 0)
+        self.assertEqual(mask[900, 800], 0)
+        self.assertEqual(mask[500, 1100], 255)
+
+    def test_hud_templates_estimate_ui_scale(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = {
+                name: Path(directory) / name
+                for name in ("skull.png", "pin.png")
+            }
+            template = np.random.default_rng(42).integers(20, 236, (16, 16), dtype=np.uint8)
+            for path in paths.values():
+                cv2.imwrite(str(path), template)
+            scaled = cv2.resize(template, (24, 24), interpolation=cv2.INTER_CUBIC)
+            screen = np.full((120, 200), 100, dtype=np.uint8)
+            screen[10:34, 12:36] = scaled
+
+            with mock.patch("core.data_path", side_effect=lambda _, name: paths[name]):
+                unit = core._hud_ui_unit(
+                    screen, {"enemies_icon": "skull.png", "room_icon": "pin.png"}
+                )
+
+        self.assertEqual(unit, 24)
+
     def test_close_corrections_use_shift_without_jumping(self):
         homing = core.Homing.__new__(core.Homing)
         homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 3}
@@ -594,7 +1173,7 @@ class TestHoming(unittest.TestCase):
         homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
                                            log=mock.Mock())
         homing.look = mock.Mock(return_value={
-            "x": 0.018, "y": 0.0, "s": 0.0, "n": 20, "spread_x": 0.2, "spread_y": 0.2,
+            "x": 0.018, "y": 0.0, "s": 0.0, "n": 40, "spread_x": 0.2, "spread_y": 0.2,
         })
         homing._hold = mock.Mock()
 
@@ -612,7 +1191,7 @@ class TestHoming(unittest.TestCase):
         homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
                                            log=mock.Mock())
         close = {
-            "x": 0.0, "y": 0.0, "s": 0.0, "n": 20, "spread_x": 0.2, "spread_y": 0.2,
+            "x": 0.0, "y": 0.0, "s": 0.0, "n": 40, "spread_x": 0.2, "spread_y": 0.2,
         }
         homing.look = mock.Mock(side_effect=[close, close])
         screenshot = mock.Mock()
@@ -623,13 +1202,31 @@ class TestHoming(unittest.TestCase):
         self.assertEqual(homing.look.call_count, 2)
         screenshot.save.assert_called_once_with(core.ROOT / "tests" / "debug_home.png")
 
+    def test_forward_deadband_stops_fine_w_s_oscillation(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = dict(core.HOME_DEFAULTS)
+        homing.cal = {"x_per_sec_D": 0.1, "y_per_sec_W": 0.1}
+        homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
+                                           log=mock.Mock())
+        reading = {"x": -0.004, "s": 0.0, "n": 40, "spread_x": 0.2, "spread_y": 0.2}
+        homing.look = mock.Mock(side_effect=[
+            {**reading, "y": -0.0065},
+            {**reading, "y": 0.0114},
+        ])
+        homing._hold = mock.Mock()
+
+        with mock.patch.object(core.pyautogui, "screenshot", return_value=mock.Mock()):
+            self.assertTrue(homing.go_home())
+
+        homing._hold.assert_not_called()
+
     def test_legacy_home_calibration_probes_forward_translation(self):
         homing = core.Homing.__new__(core.Homing)
         homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 2}
         homing.cal = {"x_per_sec_D": 0.1, "s_per_sec_W": 0.1}
         homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
                                            log=mock.Mock())
-        reading = {"x": 0.0, "y": -0.2, "s": -0.01, "n": 20,
+        reading = {"x": 0.0, "y": -0.2, "s": -0.01, "n": 40,
                    "spread_x": 0.2, "spread_y": 0.2}
         forward = {**reading, "y": -0.1}
         homing.look = mock.Mock(side_effect=[reading, forward, reading])
@@ -650,6 +1247,37 @@ class TestHoming(unittest.TestCase):
             "n": 41, "spread_x": 0.4, "spread_y": 0.02,
         }))
 
+    def test_low_confidence_match_is_not_reliable_scenery(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = core.HOME_DEFAULTS
+
+        self.assertFalse(homing._reliable_measurement({
+            "n": 22, "matches": 54, "spread_x": 0.50, "spread_y": 0.58,
+        }))
+        self.assertTrue(homing._reliable_measurement({
+            "n": 71, "matches": 109, "spread_x": 0.45, "spread_y": 0.23,
+        }))
+
+    def test_weak_near_home_match_stops_without_blind_movement(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 5}
+        homing.cal = {"x_per_sec_D": 0.1, "y_per_sec_W": 0.1}
+        homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
+                                           log=mock.Mock())
+        homing.look = mock.Mock(return_value={
+            "x": -0.0016, "y": -0.0057, "s": 0.0112, "n": 22, "matches": 54,
+            "spread_x": 0.50, "spread_y": 0.58,
+        })
+        homing._hold = mock.Mock()
+
+        self.assertFalse(homing.go_home())
+
+        self.assertEqual(homing.look.call_count, 3)
+        homing._hold.assert_not_called()
+        homing.ctx.log.assert_any_call(
+            "WARNING: scenery matches are too weak near the estimated home position; stopping without moving."
+        )
+
     def test_starting_out_of_view_still_jumps_to_find_scenery(self):
         homing = core.Homing.__new__(core.Homing)
         homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 3}
@@ -658,8 +1286,8 @@ class TestHoming(unittest.TestCase):
                                            log=mock.Mock())
         homing.look = mock.Mock(side_effect=[
             {"n": 0},
-            {"x": 0.0, "y": 0.0, "s": 0.0, "n": 20, "spread_x": 0.2, "spread_y": 0.2},
-            {"x": 0.0, "y": 0.0, "s": 0.0, "n": 20, "spread_x": 0.2, "spread_y": 0.2},
+            {"x": 0.0, "y": 0.0, "s": 0.0, "n": 40, "spread_x": 0.2, "spread_y": 0.2},
+            {"x": 0.0, "y": 0.0, "s": 0.0, "n": 40, "spread_x": 0.2, "spread_y": 0.2},
         ])
         homing._hold = mock.Mock()
 
@@ -946,12 +1574,18 @@ class TestProfilePaths(unittest.TestCase):
             home_png, home_json = profile_home / "Marines_home.png", profile_home / "Marines_home.json"
             home_png.write_bytes(b"home image")
             home_json.write_text("{}", encoding="utf-8")
+            boss_png = profile_home / "Marines_home_boss.png"
+            boss_json = profile_home / "Marines_home_boss.json"
+            boss_png.write_bytes(b"boss image")
+            boss_json.write_text("{}", encoding="utf-8")
 
             with mock.patch.object(core, "SHARED_DIR", root / "shared"), \
                     mock.patch.object(core, "profile_dir", return_value=profile_root):
                 self.assertEqual(core.route_path("Marines"), shared_route)
                 self.assertEqual(core.home_paths("Marines"), (home_png, home_json))
                 self.assertEqual(core.home_paths("Marines", saving=True), (home_png, home_json))
+                self.assertEqual(core.home_paths("Marines", boss=True), (boss_png, boss_json))
+                self.assertEqual(core.home_paths("Marines", saving=True, boss=True), (boss_png, boss_json))
 
     def test_identical_copied_profile_config_is_not_marked_as_overridden(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1113,6 +1747,21 @@ class TestMobFarmMode(unittest.TestCase):
         })
         self.assertIn("leaving_combat.png", [step["file"] for step in steps])
         self.assertIn("attack_icons/attack.png", [step["file"] for step in steps])
+        target_step = next(step for step in steps if step["title"] == "Mob target icon")
+        self.assertEqual(target_step["kind"], "attack_icons")
+
+    def test_adding_attack_icon_uses_next_free_profile_variant_path(self):
+        icon_dir = self.profile_root / "images" / "attack_icons"
+        icon_dir.mkdir(parents=True)
+        (icon_dir / "attack.png").touch()
+        (icon_dir / "attack_2.png").touch()
+
+        with mock.patch("onboarding.profile_dir", return_value=self.profile_root):
+            path = next_attack_icon_path("attack_icons/attack.png")
+            legacy_path = next_attack_icon_path("attack.png")
+
+        self.assertEqual(path, icon_dir / "attack_3.png")
+        self.assertEqual(legacy_path, icon_dir / "attack_3.png")
 
     def test_attack_icon_paths_include_profile_shared_and_legacy_images(self):
         profile_icons = self.profile_root / "images" / "attack_icons"

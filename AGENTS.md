@@ -10,6 +10,12 @@ Prioritise correctness, reliability, maintainability, and preserving existing us
 
 ---
 
+## Multi-profile and Display Compatibility
+
+ACX-Tool supports multiple user profiles and a variety of computer setups, including different screen sizes, UI layouts, and UI scaling. Keep these differences in mind when designing or changing features: do not assume one profile, resolution, layout, or scale, and prefer adaptive measurements and profile-aware paths.
+
+---
+
 ## 1. Git Workflow — Important
 
 - Do development work on `peter-dev`; do not create per-task branches.
