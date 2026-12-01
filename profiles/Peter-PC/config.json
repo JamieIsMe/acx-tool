@@ -11,8 +11,13 @@
   "start_delay": 3,
   "raid": {
     "fight": {
-      "max_seconds": 30,
-      "stall_seconds": 8
+      "stall_seconds": 10
+    },
+    "home": {
+      "pan_view_distance_px": 1000
     }
+  },
+  "mob_farm": {
+    "combat_timeout_sec": 15
   }
 }
