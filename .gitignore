@@ -1,9 +1,8 @@
 __pycache__/
 *.pyc
 helper_log.txt
-debug_*.png
+/tests/debug_*.png
 shared/images/*_full.png
-shared/images/debug_*.png
 build/
 dist/
 package/

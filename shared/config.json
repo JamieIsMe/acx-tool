@@ -3,6 +3,7 @@
   "human_jitter": 0.25,
   "log_file": "helper_log.txt",
   "stop_hotkey": "f8",
+  "start_delay": 5,
   "always_on_top": true,
   "afk": {
     "rate_unit": "cps",
@@ -91,8 +92,8 @@
       "green_hue": 50
     },
     "home": {
-      "tolerance_x": 0.012,
-      "tolerance_s": 0.012,
+      "tolerance_x": 0.006,
+      "tolerance_s": 0.006,
       "max_moves": 30,
       "settle_sec": 0.45,
       "min_tap_sec": 0.06,

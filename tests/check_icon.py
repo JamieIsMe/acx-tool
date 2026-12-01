@@ -50,7 +50,7 @@ def main():
     else:
         print(f"NOT FOUND in region {region} — best score: {score:.3f} (min {min_score})")
 
-    out = ROOT / "debug_icon.png"
+    out = ROOT / "tests" / "debug_icon.png"
     cv2.imwrite(str(out), bgr)
     print(f"Saved {out}")
 

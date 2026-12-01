@@ -617,8 +617,8 @@ class HUD:
 # of home) or smaller/bigger (behind/in front). Small moves, re-checking after each, so it never walks blind.
 
 HOME_DEFAULTS = {
-    "tolerance_x": 0.012,          # close enough sideways (fraction of screen width)
-    "tolerance_s": 0.012,          # close enough in depth (log of the size ratio)
+    "tolerance_x": 0.006,          # close enough sideways (fraction of screen width)
+    "tolerance_s": 0.006,          # close enough in depth (log of the size ratio)
     "max_moves": 30,
     "settle_sec": 0.45,            # wait after a move before looking
     "min_tap_sec": 0.06,           # shorter taps sometimes don't register
@@ -648,16 +648,15 @@ def home_paths(route_name, saving=False):
 
 
 def _scenery_mask(shape):
-    """Only the scenery: not the characters in the middle, the bottom of the screen (hotbar, gold, this
-    tool's window), the game's buttons and counters, or the window title bar."""
+    """Keep stable scenery, excluding the HUD, side panels, and player/follower area."""
     h, w = shape
     m = np.full((h, w), 255, np.uint8)
-    m[int(h * 0.62):, :] = 0
-    m[int(h * 0.30):, int(w * 0.25):int(w * 0.78)] = 0
-    m[:int(h * 0.20), int(w * 0.36):int(w * 0.64)] = 0
-    m[:int(h * 0.15), int(w * 0.84):] = 0
-    m[int(h * 0.30):, :int(w * 0.14)] = 0
-    m[:int(h * 0.05), :] = 0
+    m[:int(h * 0.18), :] = 0
+    m[int(h * 0.97):, :] = 0
+    m[:, :int(w * 0.15)] = 0
+    m[int(h * 0.38):int(h * 0.68), int(w * 0.38):int(w * 0.62)] = 0
+    m[int(h * 0.72):, int(w * 0.30):int(w * 0.70)] = 0
+    m[int(h * 0.82):int(h * 0.96), int(w * 0.86):] = 0
     return m
 
 
@@ -681,6 +680,36 @@ class Homing:
         self.matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
         self.ref = None
         self.cal = None
+
+    def prepare_view(self):
+        """Zoom out and set the camera to the top-down homing view."""
+        from pynput.mouse import Controller
+
+        mouse = Controller()
+        deadline = time.monotonic() + 1.0
+        while not self.ctx.stopped:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            mouse.scroll(0, -1)
+            if not self.ctx.sleep(min(0.1, remaining), exact=True):
+                return False
+        if self.ctx.stopped:
+            return False
+        input_pause = inp.PAUSE
+        inp.PAUSE = 0
+        try:
+            inp.mouseDown(button="right")
+            try:
+                for _ in range(20):
+                    self.ctx._nudge(0, 100)
+                    if not self.ctx.sleep(0.01, exact=True):
+                        return False
+            finally:
+                inp.mouseUp(button="right")
+        finally:
+            inp.PAUSE = input_pause
+        return True
 
     # ---- home picture + calibration ----------------------------------------------------------------
     def _features(self, img):
@@ -712,11 +741,15 @@ class Homing:
         fwd = self.look()
         self._hold({"s": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
         need = self.cfg["min_points"]
-        if min(base.get("n", 0), right.get("n", 0), fwd.get("n", 0)) < need:
+        if not all(self._reliable_measurement(m) for m in (base, right, fwd)):
             self.ctx.log("Couldn't see enough scenery to calibrate. Pick a home spot with more of the street in view.")
             return False
-        self.cal = {"x_per_sec_D": (right["x"] - base["x"]) / step, "s_per_sec_W": (fwd["s"] - base["s"]) / step}
-        if abs(self.cal["x_per_sec_D"]) < 0.005 or abs(self.cal["s_per_sec_W"]) < 0.005:
+        self.cal = {
+            "x_per_sec_D": (right["x"] - base["x"]) / step,
+            "y_per_sec_W": (fwd["y"] - base["y"]) / step,
+            "s_per_sec_W": (fwd["s"] - base["s"]) / step,
+        }
+        if abs(self.cal["x_per_sec_D"]) < 0.005 or abs(self.cal["y_per_sec_W"]) < 0.005:
             self.ctx.log("Calibration: the view barely changed when moving. Pick a home spot with closer scenery.")
             return False
         png, js = home_paths(route_name, saving=True)
@@ -731,28 +764,48 @@ class Homing:
         kr, dr = self.ref
         kc, dc = self._features(img)
         if dr is None or dc is None or len(kc) < 10:
-            return {"n": 0}
+            return {"n": 0, "matches": 0, "x": 0.0, "y": 0.0, "s": 0.0,
+                    "spread_x": 0.0, "spread_y": 0.0}
         good = [p[0] for p in self.matcher.knnMatch(dr, dc, k=2)
                 if len(p) == 2 and p[0].distance < 0.75 * p[1].distance]
         if len(good) < 12:
-            return {"n": len(good)}
+            return {"n": 0, "matches": len(good), "x": 0.0, "y": 0.0, "s": 0.0,
+                    "spread_x": 0.0, "spread_y": 0.0}
         src = np.float32([kr[m.queryIdx].pt for m in good])
         dst = np.float32([kc[m.trainIdx].pt for m in good])
         M, inl = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=4.0,
                                              maxIters=3000, confidence=0.995)
-        if M is None:
-            return {"n": 0}
+        if M is None or inl is None:
+            return {"n": 0, "matches": len(good), "x": 0.0, "y": 0.0, "s": 0.0,
+                    "spread_x": 0.0, "spread_y": 0.0}
+        inliers = inl.ravel().astype(bool)
+        points = src[inliers]
         h, w = img.shape
         c = np.array([w * 0.5, h * 0.55, 1.0])  # roughly where your character stands
         moved = M @ c
-        return {"x": float((moved[0] - c[0]) / w), "s": float(np.log(np.hypot(M[0, 0], M[1, 0]))),
-                "n": int(inl.sum())}
+        spread = np.ptp(points, axis=0) / [w, h] if len(points) else (0.0, 0.0)
+        return {
+            "x": float((moved[0] - c[0]) / w),
+            "y": float((moved[1] - c[1]) / h),
+            "s": float(np.log(np.hypot(M[0, 0], M[1, 0]))),
+            "n": int(inliers.sum()),
+            "matches": len(good),
+            "spread_x": float(spread[0]),
+            "spread_y": float(spread[1]),
+        }
+
+    def _reliable_measurement(self, measure):
+        return (
+            measure.get("n", 0) >= self.cfg["min_points"]
+            and measure.get("spread_x", 0.0) >= 0.08
+            and measure.get("spread_y", 0.0) >= 0.08
+        )
 
     def look(self, tries=3):
         m = {"n": 0}
         for _ in range(tries):
             m = self.measure(_work_image(pyautogui.screenshot()))
-            if m.get("n", 0) >= self.cfg["min_points"]:
+            if self._reliable_measurement(m):
                 break
             self.ctx.sleep(0.25, exact=True)
         return m
@@ -778,34 +831,115 @@ class Homing:
     def go_home(self):
         """Walk home. Returns True when there."""
         c = self.cfg
-        stuck, prev, start = 0, None, time.time()
+        stuck, prev, start, confirmations = 0, None, time.time(), 0
+        forward_calibration_attempted = False
+        last_measure = None
         for move in range(1, c["max_moves"] + 1):
             if self.ctx.stopped:
                 return False
             m = self.look()
-            if m.get("n", 0) < c["min_points"]:
-                self.ctx.log(f"Homing: can't see home ({m.get('n', 0)} matching points); hopping forward to look again")
-                self._hold({"w": 0.3, "space": 0.3})
+            last_measure = m
+            self.ctx.log(
+                f"Homing {move}/{c['max_moves']}: matches={m.get('matches', m.get('n', 0))}, "
+                f"inliers={m.get('n', 0)}, spread={m.get('spread_x', 0):.2f}x{m.get('spread_y', 0):.2f}, "
+                f"x={m.get('x', 0):+.4f}, y={m.get('y', 0):+.4f}, scale={m.get('s', 0):+.4f}"
+            )
+            if not self._reliable_measurement(m):
+                confirmations = 0
+                if prev is None or prev > 8:
+                    self.ctx.log(
+                        "Homing: scenery match is too weak or clustered; jumping forward with Space (W=0.30s)"
+                    )
+                    self._hold({"w": 0.3, "space": 0.3})
+                else:
+                    self.ctx.log("Homing: scenery briefly lost near home; retrying without jumping")
                 self.ctx.sleep(c["settle_sec"], exact=True)
                 continue
-            if abs(m["x"]) < c["tolerance_x"] and abs(m["s"]) < c["tolerance_s"]:
-                self.ctx.log(f"Home ({move - 1} moves, {time.time() - start:.1f}s)")
-                return True
+            if "y_per_sec_W" not in self.cal and not forward_calibration_attempted:
+                forward_calibration_attempted = True
+                if self._calibrate_forward_y(m):
+                    continue
+                self.ctx.log("Homing: using legacy scale-based forward calibration")
+            forward_rate = self.cal.get("y_per_sec_W")
+            if forward_rate is None:
+                forward_rate = self.cal.get("s_per_sec_W")
+                depth = m["s"]
+                depth_name = "scale"
+            else:
+                depth = m["y"]
+                depth_name = "y"
+            if forward_rate is None or abs(forward_rate) < 0.005:
+                self.ctx.log("WARNING: no valid forward calibration; can't safely correct depth")
+                return False
+            if abs(m["x"]) < c["tolerance_x"] and abs(depth) < c["tolerance_s"]:
+                confirmations += 1
+                if confirmations >= 2:
+                    debug_dir = ROOT / "tests"
+                    debug_dir.mkdir(parents=True, exist_ok=True)
+                    debug_path = debug_dir / "debug_home.png"
+                    pyautogui.screenshot().save(debug_path)
+                    self.ctx.log(
+                        f"Home confirmed ({move - 1} moves, {time.time() - start:.1f}s); "
+                        f"x={m['x']:+.4f}, {depth_name}={depth:+.4f}, saved {debug_path.name}"
+                    )
+                    return True
+                self.ctx.sleep(c["settle_sec"], exact=True)
+                continue
+            confirmations = 0
             need_d = -m["x"] / self.cal["x_per_sec_D"] * c["damping"]
-            need_w = -m["s"] / self.cal["s_per_sec_W"] * c["damping"]
+            need_w = -depth / forward_rate * c["damping"]
             clamp = lambda v: min(max(abs(v), c["min_tap_sec"]), c["max_tap_sec"])  # noqa: E731
             plan = {}
             if abs(m["x"]) >= c["tolerance_x"]:
                 plan["d" if need_d > 0 else "a"] = clamp(need_d)
-            if abs(m["s"]) >= c["tolerance_s"]:
+            if abs(depth) >= c["tolerance_s"]:
                 plan["w" if need_w > 0 else "s"] = clamp(need_w)
-            err = abs(m["x"]) / c["tolerance_x"] + abs(m["s"]) / c["tolerance_s"]
+            err = abs(m["x"]) / c["tolerance_x"] + abs(depth) / c["tolerance_s"]
             stuck = stuck + 1 if prev is not None and err > prev * 0.9 else 0
             prev = err
-            if stuck >= 2:  # not getting closer: caught on something, jump while moving
+            fine = err <= 3
+            if stuck >= 2 and not fine:  # only jump when still far from home
                 plan = {k: max(v, 0.3) for k, v in plan.items()}
                 plan["space"] = max(plan.values())
+            elif fine and plan:
+                plan["shift"] = max(plan.values())
+            if plan:
+                self.ctx.log(
+                    "Homing movement: " + ", ".join(f"{key}={seconds:.2f}s" for key, seconds in plan.items())
+                )
             self._hold(plan)
             self.ctx.sleep(c["settle_sec"], exact=True)
-        self.ctx.log("WARNING: couldn't get home; following the route from here")
+        if last_measure is None:
+            self.ctx.log("WARNING: homing stopped before obtaining a scenery measurement")
+        else:
+            self.ctx.log(
+                "WARNING: couldn't get home; final measurement "
+                f"x={last_measure.get('x', 0):+.4f}, y={last_measure.get('y', 0):+.4f}, "
+                f"scale={last_measure.get('s', 0):+.4f}, inliers={last_measure.get('n', 0)}"
+            )
         return False
+
+    def _calibrate_forward_y(self, base):
+        step = self.cfg["calibration_step_sec"]
+        self.ctx.log(f"Homing calibration probe: W then S for {step:.2f}s each")
+        self._hold({"w": step})
+        if not self.ctx.sleep(self.cfg["settle_sec"], exact=True):
+            return False
+        forward = self.look()
+        if self.ctx.stopped:
+            return False
+        self._hold({"s": step})
+        if not self.ctx.sleep(self.cfg["settle_sec"], exact=True):
+            return False
+        if not self._reliable_measurement(forward):
+            self.ctx.log("Homing calibration probe failed: scenery was not reliably matched after W")
+            return False
+        rate = (forward["y"] - base["y"]) / step
+        self.ctx.log(
+            f"Homing calibration probe: y {base['y']:+.4f} -> {forward['y']:+.4f}, "
+            f"y_per_sec_W={rate:+.4f}"
+        )
+        if abs(rate) < 0.005:
+            return False
+        self.cal["y_per_sec_W"] = rate
+        return True

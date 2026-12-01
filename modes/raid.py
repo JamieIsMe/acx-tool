@@ -23,9 +23,8 @@ import time
 from pathlib import Path
 
 import numpy as np
-from pynput.mouse import Controller
 
-from core import HUD, OPPOSITE, ROOT, Homing, inp, route_path
+from core import HUD, OPPOSITE, ROOT, Homing, route_path
 from . import Mode, register
 
 
@@ -151,44 +150,18 @@ class RaidMode(Mode):
                 ctx.log(f"No saved home for '{route_name}'. Use Reset Home while at the desired spot first.")
                 return
             ctx.log(f"Trying to home to '{route_name}'")
+            if not homing.prepare_view():
+                return
             homing.go_home()
         else:
-            ctx.log(f"Preparing camera and resetting '{route_name}' home; keep hands off.")
-            if not self.reset_home_camera(ctx):
+            ctx.log(f"Preparing camera for Reset Home on '{route_name}'; keep hands off.")
+            if not homing.prepare_view():
                 return
             if homing.capture(route_name):
                 homing.go_home()
-                ctx.log(f"Home reset for '{route_name}'.")
+                ctx.log(f"Reset Home completed for '{route_name}'.")
             else:
-                ctx.log(f"Couldn't reset '{route_name}' home; the existing home was left unchanged.")
-
-    @staticmethod
-    def reset_home_camera(ctx):
-        mouse = Controller()
-        deadline = time.monotonic() + 1.0
-        while not ctx.stopped:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            mouse.scroll(0, -1)
-            if not ctx.sleep(min(0.1, remaining), exact=True):
-                return False
-        if ctx.stopped:
-            return False
-        input_pause = inp.PAUSE
-        inp.PAUSE = 0
-        try:
-            inp.mouseDown(button="right")
-            try:
-                for _ in range(20):
-                    ctx._nudge(0, 100)
-                    if not ctx.sleep(0.01, exact=True):
-                        return False
-            finally:
-                inp.mouseUp(button="right")
-        finally:
-            inp.PAUSE = input_pause
-        return True
+                ctx.log(f"Couldn't complete Reset Home for '{route_name}'; the existing home was left unchanged.")
 
     # ---- lobby -------------------------------------------------------------
     def pick_map(self, ctx, maps, img):
@@ -234,16 +207,19 @@ class RaidMode(Mode):
         self.card_picked = False
         self.in_boss_stage = self.boss_seen = self.boss_dead = False
         stages_seen = 0
-        self.ensure_auto_attack(ctx, s)
         cards = s["cards"]
         homing = Homing(ctx, s.get("home"))
-        if not homing.load(Path(m["route"]).stem):
-            homing = None
+        ctx.log("Preparing camera view before homing")
+        if not homing.prepare_view():
+            return None
+        has_home = homing.load(Path(m["route"]).stem)
+        if not has_home:
             ctx.log("This route has no home spot, so starting from where you spawned. "
                     "Re-record it so random spawns work.")
         else:
             ctx.log("Walking home")
             homing.go_home()
+        self.ensure_auto_attack(ctx, s)
         for idx, (kind, data) in enumerate(segments):
             if ctx.stopped:
                 return None
@@ -268,7 +244,10 @@ class RaidMode(Mode):
                 if stages_seen == stages:  # this was the change into the boss stage
                     self.in_boss_stage, self.boss_seen = True, False
                     ctx.log("Boss stage")
-                elif homing is not None:  # stages 2 and 3 spawn you at random spots too
+                ctx.log("Preparing camera view for the new stage")
+                if not homing.prepare_view():
+                    return None
+                if has_home:
                     ctx.log("Walking home")
                     homing.go_home()
             else:
@@ -321,9 +300,11 @@ class RaidMode(Mode):
         info = f"match {score:.2f}, sword brightness {sword:.0f}, ring glow {glow:.2f}"
         try:
             from PIL import Image
-            Image.fromarray(rgb).save(ROOT / "debug_auto.png")
-        except Exception:
-            pass
+            debug_dir = ROOT / "tests"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(rgb).save(debug_dir / "debug_auto.png")
+        except Exception as exc:
+            ctx.log(f"Couldn't save auto-attack debug image: {exc}")
 
         # Sanity check: the real sword is never this dark (off ~140, on ~255).
         if sword < a.get("min_sword_brightness", 110):

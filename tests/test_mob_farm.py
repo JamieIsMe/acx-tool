@@ -49,6 +49,7 @@ from onboarding import guide_steps  # noqa: E402
 from modes.afk import AFKMode, click_interval_seconds, normalize_click_rate  # noqa: E402
 from modes import mob_farm  # noqa: E402
 from modes.raid import RaidMode  # noqa: E402
+from modes.record_route import RecordRouteMode  # noqa: E402
 
 
 class FakeCtx:
@@ -204,6 +205,50 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
 
         self.assertFalse(save.call_args[0][0]["always_on_top"])
         app.root.attributes.assert_called_once_with("-topmost", False)
+
+    def test_start_delay_is_a_shared_default_and_visible_setting(self):
+        self.assertEqual(core.shared_config()["start_delay"], 5)
+        self.assertIn(("start_delay",), main.COMMON_SETTINGS)
+
+    def test_auto_clicker_controls_are_only_hidden_by_default(self):
+        paths = {
+            ("afk", "rate_unit"), ("afk", "rate_value"), ("afk", "location_mode"),
+            ("afk", "location"), ("afk", "show_location"),
+        }
+        self.assertTrue(paths.isdisjoint(main.COMMON_SETTINGS))
+
+        app = main.App.__new__(main.App)
+        app.settings_fields = []
+        parent = mock.Mock()
+        values = {path[-1]: index for index, path in enumerate(sorted(paths))}
+        visible = []
+        with mock.patch.object(main.tk, "Label"), \
+                mock.patch.object(main.App, "_settings_row",
+                                  side_effect=lambda _, path, *_args: visible.append(tuple(path))):
+            app.settings_show_all = False
+            app._settings_section(parent, values, ("afk",), set())
+            self.assertEqual(visible, [])
+            app.settings_show_all = True
+            app._settings_section(parent, values, ("afk",), set())
+
+        self.assertEqual(set(visible), {("afk", key) for key in values})
+
+    def test_start_delay_can_be_overridden_in_a_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_dir = root / "shared"
+            shared_dir.mkdir()
+            shared_path = shared_dir / "config.json"
+            shared_path.write_text(json.dumps({"start_delay": 5}), encoding="utf-8")
+            profile_root = root / "profiles" / "Jamie"
+
+            with mock.patch.object(core, "SHARED_DIR", shared_dir), \
+                    mock.patch.object(core, "CONFIG_PATH", shared_path), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_root):
+                core.save_config({"start_delay": 8})
+                saved = json.loads((profile_root / "config.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(saved, {"start_delay": 8})
 
     def test_settings_save_button_enables_only_after_a_change(self):
         app = main.App.__new__(main.App)
@@ -450,6 +495,7 @@ class TestRaidHomeActions(unittest.TestCase):
             RaidMode().run(ctx)
 
         homing_class.assert_called_once_with(ctx, settings["home"])
+        homing_class.return_value.prepare_view.assert_called_once_with()
         homing_class.return_value.load.assert_called_once_with("Marines")
         homing_class.return_value.go_home.assert_called_once_with()
         homing_class.return_value.capture.assert_not_called()
@@ -459,26 +505,56 @@ class TestRaidHomeActions(unittest.TestCase):
         ctx = types.SimpleNamespace(action="reset_home", option="Marines", config={"raid": settings},
                                     log=mock.Mock())
 
-        with mock.patch("modes.raid.Homing") as homing_class, \
-                mock.patch.object(RaidMode, "reset_home_camera", return_value=True) as camera:
+        with mock.patch("modes.raid.Homing") as homing_class:
             homing_class.return_value.capture.return_value = True
             RaidMode().run(ctx)
 
-        camera.assert_called_once_with(ctx)
+        homing_class.return_value.prepare_view.assert_called_once_with()
         homing_class.return_value.capture.assert_called_once_with("Marines")
         homing_class.return_value.go_home.assert_called_once_with()
 
-    def test_reset_home_camera_scrolls_then_moves_down_under_right_click(self):
+    def test_play_raid_prepares_and_homes_each_stage_including_boss(self):
+        raid = RaidMode()
+        raid.ensure_auto_attack = mock.Mock()
+        raid.raid_over = mock.Mock(return_value=False)
+        raid.wait_for_stage = mock.Mock(return_value="OK")
+        raid.fight_until_results = mock.Mock(return_value="DONE")
+        ctx = types.SimpleNamespace(stopped=False, log=mock.Mock())
+        settings = {"reuse_first_stage": False, "stages_per_raid": 2, "cards": {}, "fight": {}}
+        segments = [("stage", None), ("stage", None)]
+
+        with mock.patch("modes.raid.load_route", return_value=segments), \
+                mock.patch("modes.raid.Homing") as homing_class:
+            homing_class.return_value.prepare_view.return_value = True
+            homing_class.return_value.load.return_value = True
+            result = raid.play_raid(ctx, settings, {}, "Marines", {"route": "Marines"})
+
+        self.assertEqual(result, "DONE")
+        self.assertTrue(raid.in_boss_stage)
+        raid.wait_for_stage.assert_has_calls([mock.call(ctx, settings, {}), mock.call(ctx, settings, {})])
+        self.assertEqual(homing_class.return_value.method_calls, [
+            mock.call.prepare_view(),
+            mock.call.load("Marines"),
+            mock.call.go_home(),
+            mock.call.prepare_view(),
+            mock.call.go_home(),
+            mock.call.prepare_view(),
+            mock.call.go_home(),
+        ])
+
+    def test_homing_view_scrolls_then_moves_down_under_right_click(self):
         ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True), _nudge=mock.Mock())
         mouse = mock.Mock()
         input_mock = mock.Mock()
         clock = iter((0.0, 0.1, 0.2, 1.0))
+        homing = core.Homing.__new__(core.Homing)
+        homing.ctx = ctx
 
-        with mock.patch("modes.raid.Controller", return_value=mouse), \
-                mock.patch("modes.raid.time.monotonic", side_effect=lambda: next(clock)), \
-                mock.patch("modes.raid.inp", input_mock):
+        with mock.patch("pynput.mouse.Controller", return_value=mouse), \
+                mock.patch("core.time.monotonic", side_effect=lambda: next(clock)), \
+                mock.patch("core.inp", input_mock):
             input_mock.PAUSE = 0.02
-            self.assertTrue(RaidMode.reset_home_camera(ctx))
+            self.assertTrue(homing.prepare_view())
 
         self.assertEqual(mouse.scroll.call_args_list, [mock.call(0, -1), mock.call(0, -1)])
         input_mock.mouseDown.assert_called_once_with(button="right")
@@ -486,6 +562,111 @@ class TestRaidHomeActions(unittest.TestCase):
         self.assertEqual(sum(call.args[1] for call in ctx._nudge.call_args_list), 2000)
         input_mock.mouseUp.assert_called_once_with(button="right")
         self.assertEqual(input_mock.PAUSE, 0.02)
+
+    def test_record_route_prepares_view_before_capturing_home(self):
+        ctx = types.SimpleNamespace(option="Marines", config={"raid": {"cards": {}}}, log=mock.Mock())
+
+        with mock.patch("modes.record_route.Homing") as homing_class, \
+                mock.patch("modes.record_route.HUD"):
+            homing_class.return_value.capture.return_value = False
+            RecordRouteMode().run(ctx)
+
+        self.assertEqual(homing_class.return_value.method_calls, [
+            mock.call.prepare_view(),
+            mock.call.capture("Marines"),
+        ])
+
+
+class TestHoming(unittest.TestCase):
+    def test_scenery_mask_excludes_ui_and_character_but_keeps_world(self):
+        mask = core._scenery_mask((1000, 1600))
+
+        self.assertEqual(mask[100, 800], 0)
+        self.assertEqual(mask[900, 800], 0)
+        self.assertEqual(mask[500, 100], 0)
+        self.assertEqual(mask[500, 800], 0)
+        self.assertEqual(mask[500, 1400], 255)
+
+    def test_close_corrections_use_shift_without_jumping(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 3}
+        homing.cal = {"x_per_sec_D": 0.1, "y_per_sec_W": 0.1}
+        homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
+                                           log=mock.Mock())
+        homing.look = mock.Mock(return_value={
+            "x": 0.018, "y": 0.0, "s": 0.0, "n": 20, "spread_x": 0.2, "spread_y": 0.2,
+        })
+        homing._hold = mock.Mock()
+
+        self.assertFalse(homing.go_home())
+
+        for call in homing._hold.call_args_list:
+            plan = call.args[0]
+            self.assertIn("shift", plan)
+            self.assertNotIn("space", plan)
+
+    def test_home_requires_two_close_readings_and_saves_debug_screenshot(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = dict(core.HOME_DEFAULTS)
+        homing.cal = {"x_per_sec_D": 0.1, "y_per_sec_W": 0.1}
+        homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
+                                           log=mock.Mock())
+        close = {
+            "x": 0.0, "y": 0.0, "s": 0.0, "n": 20, "spread_x": 0.2, "spread_y": 0.2,
+        }
+        homing.look = mock.Mock(side_effect=[close, close])
+        screenshot = mock.Mock()
+
+        with mock.patch.object(core.pyautogui, "screenshot", return_value=screenshot):
+            self.assertTrue(homing.go_home())
+
+        self.assertEqual(homing.look.call_count, 2)
+        screenshot.save.assert_called_once_with(core.ROOT / "tests" / "debug_home.png")
+
+    def test_legacy_home_calibration_probes_forward_translation(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 2}
+        homing.cal = {"x_per_sec_D": 0.1, "s_per_sec_W": 0.1}
+        homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
+                                           log=mock.Mock())
+        reading = {"x": 0.0, "y": -0.2, "s": -0.01, "n": 20,
+                   "spread_x": 0.2, "spread_y": 0.2}
+        forward = {**reading, "y": -0.1}
+        homing.look = mock.Mock(side_effect=[reading, forward, reading])
+        homing._hold = mock.Mock()
+        step = core.HOME_DEFAULTS["calibration_step_sec"]
+
+        self.assertFalse(homing.go_home())
+
+        self.assertAlmostEqual(homing.cal["y_per_sec_W"], 0.1 / step)
+        self.assertEqual(homing._hold.call_args_list[:2], [mock.call({"w": step}), mock.call({"s": step})])
+        self.assertIn("w", homing._hold.call_args_list[2].args[0])
+
+    def test_clustered_hud_matches_are_not_reliable_scenery(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = core.HOME_DEFAULTS
+
+        self.assertFalse(homing._reliable_measurement({
+            "n": 41, "spread_x": 0.4, "spread_y": 0.02,
+        }))
+
+    def test_starting_out_of_view_still_jumps_to_find_scenery(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 3}
+        homing.cal = {"x_per_sec_D": 0.1, "y_per_sec_W": 0.1}
+        homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
+                                           log=mock.Mock())
+        homing.look = mock.Mock(side_effect=[
+            {"n": 0},
+            {"x": 0.0, "y": 0.0, "s": 0.0, "n": 20, "spread_x": 0.2, "spread_y": 0.2},
+            {"x": 0.0, "y": 0.0, "s": 0.0, "n": 20, "spread_x": 0.2, "spread_y": 0.2},
+        ])
+        homing._hold = mock.Mock()
+
+        with mock.patch.object(core.pyautogui, "screenshot", return_value=mock.Mock()):
+            self.assertTrue(homing.go_home())
+
+        homing._hold.assert_called_once_with({"w": 0.3, "space": 0.3})
 
 
 class TestLeavingCombatSearch(unittest.TestCase):
@@ -614,7 +795,7 @@ class TestWindowGeometry(unittest.TestCase):
             main._restore_saved_window(root)
 
         self.assertEqual(root.states, ["normal"])
-        self.assertEqual(root.geometries, ["600x550"])
+        self.assertEqual(root.geometries, ["600x600"])
 
 
 def _make_synthetic_icon():

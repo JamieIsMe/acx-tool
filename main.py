@@ -29,16 +29,14 @@ from modes.mob_farm import TARGETED, TIMED, click_points, farm_names
 from onboarding import ImageGuide
 from overlay import ClickOverlay
 
-START_DELAY = 5  # seconds to click into Roblox after pressing Start
 NO_PROFILE = "Shared"  # profile dropdown entry for "no profile": shared files only
-DEFAULT_WINDOW_GEOMETRY = "600x550"
+DEFAULT_WINDOW_GEOMETRY = "600x600"
 
-# Settings shown in the Settings tab unless "Show all" is ticked (values a profile changes always show).
+# Settings shown by default; "Show all" displays every config value.
 # Image file names are left to the Images tab; the rest is fine-tuning most people never need.
 COMMON_SETTINGS = {
-    ("stop_hotkey",), ("match_confidence",), ("always_on_top",),
-    ("afk", "rate_unit"), ("afk", "rate_value"), ("afk", "location_mode"),
-    ("afk", "location"), ("afk", "show_location"), ("afk", "extra_key"),
+    ("stop_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",),
+    ("afk", "extra_key"),
     ("raid", "reuse_first_stage"), ("raid", "auto_attack", "key"),
     ("raid", "fight", "max_seconds"), ("raid", "fight", "stall_seconds"), ("raid", "fight", "boss_spawn_wait_sec"),
 }
@@ -546,7 +544,12 @@ class App:
         plain = [(k, v) for k, v in d.items() if not (isinstance(v, dict) and v)
                  and (self.settings_show_all or path + (k,) in COMMON_SETTINGS or path + (k,) in over)]
         if plain:
-            title = " › ".join(path) if path else "General"
+            if not path:
+                title = "General"
+            elif path == ("afk",):
+                title = "Auto-clicker"
+            else:
+                title = " › ".join(path)
             tk.Label(parent, text=title, bg=C["panel"], fg=C["accent_hi"], font=f(10, "bold"),
                      anchor="w").pack(fill="x", pady=(10 if self.settings_fields else 0, 2))
             for k, v in plain:
@@ -1197,7 +1200,7 @@ class App:
             self.log("Select a profile before recording a route.", tag="warn")
             return
         if self.current is self.raid_mode and self.raid_action == "reset_home" and not active_profile():
-            self.log("Select a profile before resetting a raid home.", tag="warn")
+            self.log("Select a profile before using Reset Home.", tag="warn")
             return
         action = self.action_var.get() if mode_cls.actions else ""
         if mode_cls is self.raid_mode:
@@ -1218,16 +1221,17 @@ class App:
         self.ctx = Context(load_config(), self.log, option)  # config is re-read every start
         self.ctx.action = action
         self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
+        start_delay = self.ctx.config.get("start_delay", 5)
         self.raids_lbl.config(text="")
         self._set_running_ui(True)
-        self.countdown_until = time.time() + START_DELAY
+        self.countdown_until = time.time() + start_delay
         self.log(f"Starting {mode_cls.name}" + (f" {action.lower()}" if action else "") +
                  (f" ({option})" if option else "") +
-                 f" in {START_DELAY}s - click into Roblox now")
+                 f" in {start_delay:g}s - click into Roblox now")
 
         def work():
             try:
-                if self.ctx.sleep(START_DELAY, exact=True):
+                if self.ctx.sleep(start_delay, exact=True):
                     self.countdown_until = None
                     mode_cls().run(self.ctx)
             except Exception as e:

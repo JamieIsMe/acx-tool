@@ -60,6 +60,9 @@ class RecordRouteMode(Mode):
         next_stage_img = raid_cfg["cards"].get("confirm_image")
         homing = Homing(ctx, raid_cfg.get("home"))
         stages_per_raid = raid_cfg.get("stages_per_raid", 3)
+        ctx.log("Preparing top-down camera view for homing.")
+        if not homing.prepare_view():
+            return
         hud = HUD(ctx)
         hud_ok = hud.setup()
 
