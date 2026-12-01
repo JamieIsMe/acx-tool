@@ -1,6 +1,7 @@
 """Shared helpers every mode can use: input, screen matching, timing, logging, stopping."""
 
 import json
+import math
 import platform
 import random
 import re
@@ -641,6 +642,8 @@ HOME_DEFAULTS = {
     "damping": 0.7,                # move this fraction of the estimated distance each time
     "min_points": 30,              # fewer matching points than this = can't see home
     "calibration_step_sec": 0.35,
+    "pan_view_distance_px": 2000,
+    "pan_view_duration_sec": 0.2,
 }
 _WORK_W = 960
 
@@ -772,11 +775,15 @@ class Homing:
         input_pause = inp.PAUSE
         inp.PAUSE = 0
         try:
+            pan_distance_px = max(0.0, float(self.cfg["pan_view_distance_px"]))
+            pan_duration_sec = max(0.0, float(self.cfg["pan_view_duration_sec"]))
+            pan_steps = math.ceil(pan_distance_px / 100)
+            step_duration = pan_duration_sec / pan_steps if pan_steps else 0
             inp.mouseDown(button="right")
             try:
-                for _ in range(20):
+                for _ in range(pan_steps):
                     self.ctx._nudge(0, 100)
-                    if not self.ctx.sleep(0.01, exact=True):
+                    if step_duration and not self.ctx.sleep(step_duration, exact=True):
                         return False
             finally:
                 inp.mouseUp(button="right")

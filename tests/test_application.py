@@ -696,6 +696,13 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
         self.assertIs(core.shared_config()["debug_images"], False)
         self.assertIn(("debug_images",), main.COMMON_SETTINGS)
 
+    def test_pan_view_controls_are_in_common_settings(self):
+        home = core.shared_config()["raid"]["home"]
+        self.assertEqual(home["pan_view_distance_px"], 2000)
+        self.assertEqual(home["pan_view_duration_sec"], 0.2)
+        self.assertIn(("raid", "home", "pan_view_distance_px"), main.COMMON_SETTINGS)
+        self.assertIn(("raid", "home", "pan_view_duration_sec"), main.COMMON_SETTINGS)
+
     def test_saving_always_on_top_updates_the_current_window(self):
         app = main.App.__new__(main.App)
         app.settings_fields = [
@@ -1126,6 +1133,7 @@ class TestRaidHomeActions(unittest.TestCase):
         clock = iter((0.0, 0.1, 0.2, 1.0))
         homing = core.Homing.__new__(core.Homing)
         homing.ctx = ctx
+        homing.cfg = dict(core.HOME_DEFAULTS)
 
         with mock.patch("pynput.mouse.Controller", return_value=mouse), \
                 mock.patch("core.time.monotonic", side_effect=lambda: next(clock)), \
@@ -1140,6 +1148,30 @@ class TestRaidHomeActions(unittest.TestCase):
         input_mock.mouseUp.assert_called_once_with(button="right")
         self.assertEqual(input_mock.PAUSE, 0.02)
         self.assertEqual(mouse.position_writes, [(320, 240)])
+
+    def test_homing_view_ceil_divides_distance_into_fixed_100_pixel_moves(self):
+        ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True), _nudge=mock.Mock())
+        homing = core.Homing.__new__(core.Homing)
+        homing.ctx = ctx
+        homing.cfg = {
+            **core.HOME_DEFAULTS,
+            "pan_view_distance_px": 201,
+            "pan_view_duration_sec": 0.3,
+        }
+        mouse = mock.Mock(position=(320, 240))
+        input_mock = mock.Mock(PAUSE=0.02)
+        clock = iter((0.0, 0.1, 0.2, 1.0))
+
+        with mock.patch("pynput.mouse.Controller", return_value=mouse), \
+                mock.patch("core.time.monotonic", side_effect=lambda: next(clock)), \
+                mock.patch("core.inp", input_mock):
+            self.assertTrue(homing.prepare_view())
+
+        self.assertEqual(ctx._nudge.call_args_list, [mock.call(0, 100)] * 3)
+        pan_sleeps = [call.args[0] for call in ctx.sleep.call_args_list[-3:]]
+        self.assertEqual(len(pan_sleeps), 3)
+        for duration in pan_sleeps:
+            self.assertAlmostEqual(duration, 0.1)
 
     def test_record_route_prepares_view_before_capturing_home(self):
         ctx = types.SimpleNamespace(option="Marines", config={"raid": {"cards": {}}},

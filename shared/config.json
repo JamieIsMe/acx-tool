@@ -101,7 +101,9 @@
       "max_tap_sec": 0.6,
       "damping": 0.7,
       "min_points": 30,
-      "calibration_step_sec": 0.35
+      "calibration_step_sec": 0.35,
+      "pan_view_distance_px": 2000,
+      "pan_view_duration_sec": 0.2
     },
     "stage_timeout_sec": 30,
     "raid_timeout_sec": 900,
