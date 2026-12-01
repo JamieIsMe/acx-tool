@@ -245,6 +245,12 @@ def route_names():
     return _route_names(roots)
 
 
+def profile_route_names():
+    """List only routes owned by the active profile."""
+    p = profile_dir()
+    return _route_names([p / "routes"]) if p is not None else []
+
+
 def _route_names(roots):
     return sorted({
         folder.name

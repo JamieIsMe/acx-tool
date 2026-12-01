@@ -19,7 +19,7 @@ from tkinter import simpledialog, ttk
 from pynput import keyboard, mouse
 
 from core import (ROOT, Context, active_profile, create_profile, list_profiles, load_config,
-                  route_names, overridden_paths, save_config, save_dir, save_window_geometry,
+                  profile_route_names, route_names, overridden_paths, save_config, save_dir, save_window_geometry,
                   set_profile, window_bounds, window_bounds_fits_screen, window_geometry,
                   window_geometry_fits_screen, window_geometry_for_restore, window_geometry_size,
                   window_size_fits_screen, window_state)
@@ -1218,13 +1218,15 @@ class App:
             return
         if mode.name == "Mob Farm":
             names = farm_names(self.farm_type)
+        elif mode.name == "Record Route":
+            names = profile_route_names()
         else:
             names = route_names()
         self.option_widget["values"] = names
-        recording = mode.name == "Record Route" or (mode.actions and self.action_var.get() == "Record")
+        recording = mode.actions and self.action_var.get() == "Record"
         if not recording and self.option_var.get() not in names:
             self.option_var.set(names[0] if names else "")
-        if not names and kind == "routes" and mode.name != "Record Route":
+        if not names and kind == "routes":
             self.log("No recorded routes yet: switch the Raid task to Record Route first.")
 
     def _remember_option(self):

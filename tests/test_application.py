@@ -139,6 +139,83 @@ class TestRaidStageTransition(unittest.TestCase):
         self.assertEqual(raid.hud.room_img.call_count, 6)
         self.assertEqual(raid.hud.changed.call_count, 3)
 
+    def test_stage_final_floor_and_boss_fights_skip_return_walk(self):
+        raid = RaidMode()
+        raid.ensure_auto_attack = mock.Mock(return_value=True)
+        raid.raid_over = mock.Mock(return_value=False)
+        raid.wait_for_stage = mock.Mock(return_value="OK")
+        raid.fight = mock.Mock(return_value=None)
+        raid.pick_card = mock.Mock(return_value=False)
+        raid.fight_until_results = mock.Mock(return_value="DONE")
+        ctx = types.SimpleNamespace(stopped=False, log=mock.Mock())
+        settings = {
+            "reuse_first_stage": False, "stages_per_raid": 1,
+            "cards": {}, "fight": {},
+        }
+        segments = [("fight", None), ("stage", None), ("fight", None)]
+
+        with mock.patch("modes.raid.load_route", return_value=segments), \
+                mock.patch("modes.raid.Homing") as homing_class:
+            homing_class.return_value.prepare_view.return_value = True
+            homing_class.return_value.load.return_value = True
+            result = raid.play_raid(ctx, settings, {}, "Marines", {"route": "Marines"})
+
+        self.assertEqual(result, "DONE")
+        self.assertEqual(raid.fight.call_args_list, [
+            mock.call(ctx, {}, return_home=False),
+            mock.call(ctx, {}, return_home=False),
+        ])
+
+    def test_recorded_stage_final_floor_skips_return_walk(self):
+        raid = RaidMode()
+        raid.raid_over = mock.Mock(return_value=False)
+        raid.fight = mock.Mock(return_value=None)
+        raid.wait_for_stage = mock.Mock(return_value="OK")
+        ctx = types.SimpleNamespace(stopped=False)
+
+        result = raid.play_recorded_stage(
+            ctx, {"fight": {}, "cards": {}}, {}, [[0.0, "fight"]]
+        )
+
+        self.assertEqual(result, "OK")
+        raid.fight.assert_called_once()
+        self.assertFalse(raid.fight.call_args.kwargs["return_home"])
+
+    def test_fight_periodically_hands_retry_screen_to_end_sequence(self):
+        raid = RaidMode()
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud.enemies_zero.return_value = False
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        settings = {
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "confirm"},
+            "images": {"retry": "retry"},
+        }
+        raid.settings = mock.Mock(return_value=settings)
+        raid.raid_over = mock.Mock(return_value=True)
+        raid._auto_checked = 0.0
+        raid.in_boss_stage = False
+        clock = [0.0]
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            sleep=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True,
+            log=mock.Mock(),
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "min_seconds": 20, "max_seconds": 60, "stall_seconds": 100,
+                "search_step_sec": 0.5, "search_pause_sec": 0, "max_search_steps": 1,
+            })
+
+        self.assertEqual(result, "END")
+        raid.raid_over.assert_called_once_with(ctx, settings["images"])
+        ctx.log.assert_any_call(
+            "Raid end screen detected during fight; handing off to Results/Retry handling."
+        )
+
     def test_stage_load_does_not_require_room_counter_change(self):
         mode = RaidMode.__new__(RaidMode)
         mode.card_picked = True
@@ -1545,24 +1622,29 @@ class TestProfilePaths(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shared_route = root / "shared" / "routes" / "Marines" / "Marines.json"
+            shared_only_route = root / "shared" / "routes" / "SharedOnly" / "SharedOnly.json"
             profile_root = root / "profiles" / "active"
             profile_route = profile_root / "routes" / "Marines" / "Marines.json"
             shared_route.parent.mkdir(parents=True)
+            shared_only_route.parent.mkdir(parents=True)
             profile_route.parent.mkdir(parents=True)
             shared_route.write_text("[]", encoding="utf-8")
+            shared_only_route.write_text("[]", encoding="utf-8")
             profile_route.write_text("[]", encoding="utf-8")
 
             with mock.patch.object(core, "SHARED_DIR", root / "shared"), \
                     mock.patch.object(core, "profile_dir", return_value=profile_root):
                 self.assertEqual(core.route_path("Marines"), profile_route)
                 self.assertEqual(core.route_path("Marines.json"), profile_route)
-                self.assertEqual(core.route_names(), ["Marines"])
+                self.assertEqual(core.route_names(), ["Marines", "SharedOnly"])
+                self.assertEqual(core.profile_route_names(), ["Marines"])
                 self.assertEqual(core.home_paths("Marines"), (
                     profile_route.parent / "Marines_home.png",
                     profile_route.parent / "Marines_home.json",
                 ))
                 with mock.patch.object(core, "profile_dir", return_value=None):
                     self.assertEqual(core.route_path("Marines"), shared_route)
+                    self.assertEqual(core.profile_route_names(), [])
 
     def test_profile_home_can_override_home_for_a_shared_route(self):
         with tempfile.TemporaryDirectory() as tmp:

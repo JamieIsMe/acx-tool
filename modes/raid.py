@@ -284,12 +284,13 @@ class RaidMode(Mode):
             else:
                 stop_no += 1
                 ctx.log(f"Fight stop {stop_no}/{stops}")
-                result = self.fight(ctx, s["fight"])
+                upcoming = [k for k, d in segments[idx + 1:] if k != "walk" or d]
+                return_home = not (self.in_boss_stage or upcoming[:1] == ["stage"])
+                result = self.fight(ctx, s["fight"], return_home=return_home)
                 if result:
                     return result
                 if not self.in_boss_stage:
                     floor_number += 1
-                upcoming = [k for k, d in segments[idx + 1:] if k != "walk" or d]
                 if upcoming[:1] != ["stage"]:
                     if self.pick_card(ctx, s):
                         self.wait_for_stage(ctx, s, img)
@@ -430,12 +431,14 @@ class RaidMode(Mode):
                         return result
                 self.walk(ctx, data)
             elif kind == "fight":
+                upcoming = [k for k, d in segments[idx + 1:] if k != "walk" or d]
                 result = self.fight(
-                    ctx, s["fight"], end_check=lambda: self.raid_over(ctx, img, quick=True)
+                    ctx, s["fight"],
+                    return_home=upcoming[:1] != ["stage"],
+                    end_check=lambda: self.raid_over(ctx, img, quick=True)
                 )
                 if result:
                     return result
-                upcoming = [k for k, d in segments[idx + 1:] if k != "walk" or d]
                 if upcoming[:1] != ["stage"]:
                     if self.pick_card(ctx, s):
                         result = self.wait_for_stage(ctx, s, img)
@@ -520,7 +523,7 @@ class RaidMode(Mode):
                     return "END"
             r = self.fight(ctx, s["fight"], return_home=False, end_check=lambda: self.raid_over(ctx, img, quick=True))
             if r == "END":
-                ctx.log(f"Boss beaten after {time.time() - start:.0f}s")
+                ctx.log(f"Raid end screen detected after {time.time() - start:.0f}s")
                 return "END"
             if r:
                 return r
@@ -561,6 +564,7 @@ class RaidMode(Mode):
         raid_s = self.settings(ctx)
         self.ensure_auto_attack(ctx, raid_s)
         start = last_change = time.time()
+        last_raid_end_check = start
         prev = hud.enemies_img()
         pattern = search_pattern(f["search_step_sec"], f["max_search_steps"])
         moves, si = [], 0
@@ -571,6 +575,12 @@ class RaidMode(Mode):
             if end_check and end_check():
                 result = "END"
                 break
+            if now - last_raid_end_check >= 5 and raid_s.get("images"):
+                last_raid_end_check = now
+                if self.raid_over(ctx, raid_s["images"]):
+                    ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
+                    result = "END"
+                    break
             cards_cfg = self.settings(ctx)["cards"]
             if end_check and (ctx.find(cards_cfg["title_image"]) or ctx.find(cards_cfg.get("confirm_image"))):
                 break  # card menu / Next Stage: let the caller handle it
@@ -655,9 +665,9 @@ class RaidMode(Mode):
         return False
 
     def end_sequence(self, ctx, s, img):
-        """After the boss: Results button (left) -> yellow Retry -> green Retry. No chest needed."""
+        """Handle either a win or loss: open Results if needed, then click through Retry."""
         e = s["end"]
-        ctx.log("Boss beaten: going to Results -> Retry")
+        ctx.log("Raid ended: handling Results/Retry")
         self.in_boss_stage = self.boss_seen = self.boss_dead = False  # fresh for the next raid
         self.hud.enemies_region = None
         start = time.time()
