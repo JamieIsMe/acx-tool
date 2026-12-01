@@ -8,5 +8,6 @@
       958
     ]
   },
-  "always_on_top": false
+  "always_on_top": false,
+  "start_delay": 3
 }
