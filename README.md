@@ -150,9 +150,16 @@ When you save, the log should show **3 stage changes**. If it shows a different 
 re-record.
 
 ### Cards
-Raid mode picks a random card each stage, so no card images are needed. Raids offer 2 cards; their positions
-are `slot_dx` (one entry per card, left to right, measured in widths of the "Choose a card" title).
+Raid mode reads each offered card's name and picks the one highest on your priority list (the **Cards** tab).
+If none of the offered cards is ranked, it picks one at random. Raids offer 2 cards; their positions are
+`slot_dx` (one entry per card, left to right, measured in widths of the "Choose a card" title).
 `card_title.png` and `next_stage.png` are already included.
+
+Cards are recognised by their name text, cut out and resized to a standard height, so the card pictures in
+`shared/cards/` work at any screen size and nobody needs to capture their own. Cards the tool doesn't know yet
+are saved during raids to `profiles/<name>/card_captures/` (not committed). In the Cards tab, type each one's
+name and press **Save name** to add it to `shared/cards/`, then rank it. **Test** (with the card screen showing)
+says which cards it reads. If names aren't found, `name_top` / `name_bottom` set the band searched for the name.
 
 ### 3. The "0 enemies" image
 `shared/images/hud_enemies_zero.png` is already included, cropped from your boss-stage screenshot. If rooms aren't

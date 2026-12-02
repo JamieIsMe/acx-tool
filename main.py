@@ -27,6 +27,7 @@ from core import (ROOT, Context, active_profile, create_profile, list_profiles, 
 from modes import MODES
 from modes.afk import normalize_click_rate
 from modes.mob_farm import TARGETED, TIMED, click_points, farm_names, safe_name
+from cards_tab import CardsTab
 from onboarding import ImageGuide
 from overlay import ClickOverlay
 
@@ -47,6 +48,7 @@ COMMON_SETTINGS = {
 HIDDEN_SETTINGS = {
     ("afk", "rate_unit"), ("afk", "rate_value"), ("afk", "location_mode"),
     ("afk", "location"), ("afk", "show_location"),
+    ("raid", "cards", "priority"),  # edited in the Cards tab
 }
 SETTINGS_SECTION_TITLES = {
     (): "General",
@@ -250,7 +252,7 @@ class App:
         self.raid_action_btns = {}
         self.raid_home_menu_btn = None
         self.settings_open = False  # a page tab (Settings / Images) is showing instead of a mode
-        self.page = None  # "settings" | "images" while settings_open
+        self.page = None  # "settings" | "images" | "cards" while settings_open
         self.settings_canvas = None
         self.settings_fields = []
         self.key_capture_widget = None
@@ -410,7 +412,7 @@ class App:
             lbl.bind("<Leave>", lambda e, m=mode: self._tab_hover(m, False))
             self.tab_widgets[mode.name] = (lbl, line)
         self.page_tabs = {}
-        for page, text in (("settings", "⚙ Settings"), ("images", "Images")):  # packed right to left
+        for page, text in (("settings", "⚙ Settings"), ("images", "Images"), ("cards", "Cards")):  # right to left
             wrap = tk.Frame(bar, bg=C["bg"])
             wrap.pack(side="right")
             lbl = tk.Label(wrap, text=text, bg=C["bg"], fg=C["muted"], font=f(11, "bold"),
@@ -540,12 +542,16 @@ class App:
         self.option_widget, self.clicks_btn, self.action_btns = None, None, {}
         self.raid_action_btns = {}
         self.raid_home_menu_btn = None
-        self._set_controls_visible(page != "settings")
+        self._set_controls_visible(page == "images")
         self.start_btn.set_enabled(False)  # Start runs a mode; pick a mode tab first
         if page == "images":
             for w in self.card.winfo_children():
                 w.destroy()
             ImageGuide(self, self.card, C, f, FlatButton)
+        elif page == "cards":
+            for w in self.card.winfo_children():
+                w.destroy()
+            CardsTab(self, self.card, C, f, FlatButton)
         else:
             self._build_settings()
 
