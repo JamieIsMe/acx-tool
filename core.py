@@ -773,18 +773,11 @@ class Homing:
         if self.ctx.stopped:
             return False
         screen_width, screen_height = pyautogui.size()
-        cursor_x, cursor_y = pyautogui.position()
-        target_x, target_y = screen_width // 2, min(300, max(0, screen_height - 1))
-        dx, dy = target_x - cursor_x, target_y - cursor_y
-        move_steps = math.ceil(max(abs(dx), abs(dy)) / 100)
-        moved_x = moved_y = 0
-        for step in range(move_steps):
-            if self.ctx.stopped:
-                return False
-            next_x = round(dx * (step + 1) / move_steps)
-            next_y = round(dy * (step + 1) / move_steps)
-            self.ctx._nudge(next_x - moved_x, next_y - moved_y)
-            moved_x, moved_y = next_x, next_y
+        target_x = screen_width // 2
+        target_y = min(max(0, round(screen_height * 0.35)), max(0, screen_height - 1))
+        mouse.position = (target_x, target_y)
+        if not self.ctx.sleep(0.03, exact=True):
+            return False
 
         input_pause = inp.PAUSE
         inp.PAUSE = 0
@@ -795,6 +788,8 @@ class Homing:
             step_duration = pan_duration_sec / pan_steps if pan_steps else 0
             inp.mouseDown(button="right")
             try:
+                if not self.ctx.sleep(0.05, exact=True):
+                    return False
                 for _ in range(pan_steps):
                     self.ctx._nudge(0, 100)
                     if step_duration and not self.ctx.sleep(step_duration, exact=True):

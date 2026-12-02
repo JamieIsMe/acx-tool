@@ -492,6 +492,46 @@ class TestRaidStageTransition(unittest.TestCase):
         self.assertFalse(raid.boss_dead)
         raid.raid_results_visible.assert_called_once_with(ctx, settings["images"])
 
+    def test_boss_results_screen_with_zero_counter_confirms_boss_defeat(self):
+        raid = RaidMode()
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud.enemies_zero.side_effect = lambda _img: clock[0] >= 5.0
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        settings = {
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "confirm"},
+            "images": {
+                "results_button": "results", "items_obtained": "items",
+                "retry": "retry", "retry_confirm": "retry_confirm", "retry_title": "retry_title",
+            },
+        }
+        raid.settings = mock.Mock(return_value=settings)
+        raid.raid_results_visible = mock.Mock(side_effect=[False, True])
+        raid.raid_failed = mock.Mock(return_value=False)
+        raid._auto_checked = 0.0
+        raid.in_boss_fight = True
+        raid.boss_seen = False
+        raid.boss_dead = False
+        clock = [0.0]
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            find=mock.Mock(return_value=None),
+            sleep=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True,
+            log=mock.Mock(),
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "min_seconds": 0.1, "max_seconds": 60, "stall_seconds": 100,
+                "search_step_sec": 0.5, "search_pause_sec": 0, "max_search_steps": 1,
+                "boss_spawn_wait_sec": 20,
+            }, return_home=False)
+
+        self.assertEqual(result, "END")
+        self.assertTrue(raid.boss_dead)
+
     def test_retry_screen_detection_falls_back_to_grayscale_templates(self):
         raid = RaidMode()
         raid._yellow_retry = mock.Mock(return_value=None)
@@ -1115,6 +1155,42 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
         self.assertFalse(save.call_args[0][0]["always_on_top"])
         app.root.attributes.assert_called_once_with("-topmost", False)
 
+    def test_pin_button_toggles_and_saves_always_on_top_for_profile(self):
+        app = main.App.__new__(main.App)
+        app.root = mock.Mock()
+        app.log = mock.Mock()
+        app.pin_btn = mock.Mock()
+        app.settings_open = False
+        app.page = None
+        profile_cfg = main.ROOT / "profiles" / "Peter-PC" / "config.json"
+
+        with mock.patch.object(main, "load_config", return_value={"always_on_top": True}), \
+                mock.patch.object(main, "save_config", return_value=profile_cfg) as save:
+            app._toggle_always_on_top()
+
+        self.assertFalse(save.call_args[0][0]["always_on_top"])
+        app.root.attributes.assert_called_once_with("-topmost", False)
+        app.pin_btn.set_colours.assert_called_once_with(
+            main.C["field"], main.C["border"], main.C["muted"]
+        )
+
+    def test_refresh_view_syncs_always_on_top_for_selected_profile(self):
+        app = main.App.__new__(main.App)
+        app.root = mock.Mock()
+        app.pin_btn = mock.Mock()
+        app.settings_open = False
+        app.current = object()
+        app.select_mode = mock.Mock()
+
+        with mock.patch.object(main, "load_config", return_value={"always_on_top": False}):
+            app._refresh_view()
+
+        app.root.attributes.assert_called_once_with("-topmost", False)
+        app.pin_btn.set_colours.assert_called_once_with(
+            main.C["field"], main.C["border"], main.C["muted"]
+        )
+        app.select_mode.assert_called_once_with(app.current)
+
     def test_start_delay_is_a_shared_default_and_visible_setting(self):
         self.assertEqual(core.shared_config()["start_delay"], 5)
         self.assertIn(("start_delay",), main.COMMON_SETTINGS)
@@ -1597,7 +1673,6 @@ class TestRaidHomeActions(unittest.TestCase):
         with mock.patch("pynput.mouse.Controller", return_value=mouse), \
                 mock.patch("core.time.monotonic", side_effect=lambda: next(clock)), \
                 mock.patch("core.pyautogui.size", return_value=(800, 600)), \
-                mock.patch("core.pyautogui.position", return_value=(320, 240)), \
                 mock.patch("core.inp", input_mock):
             input_mock.PAUSE = 0.02
             input_mock.mouseDown.side_effect = lambda **kwargs: movement_order.append(("mouseDown", kwargs))
@@ -1605,13 +1680,13 @@ class TestRaidHomeActions(unittest.TestCase):
 
         self.assertEqual(mouse.scroll.call_args_list, [mock.call(0, -1), mock.call(0, -1)])
         input_mock.mouseDown.assert_called_once_with(button="right")
-        self.assertEqual(ctx._nudge.call_args_list, [mock.call(80, 60)] + [mock.call(0, 100)] * 20)
-        self.assertEqual(movement_order[0], ("nudge", (80, 60)))
-        self.assertEqual(movement_order[1], ("mouseDown", {"button": "right"}))
-        self.assertEqual(sum(call.args[1] for call in ctx._nudge.call_args_list[1:]), 2000)
+        self.assertEqual(ctx._nudge.call_args_list, [mock.call(0, 100)] * 20)
+        self.assertEqual(movement_order[0], ("mouseDown", {"button": "right"}))
+        self.assertEqual(movement_order[1], ("nudge", (0, 100)))
+        self.assertEqual(sum(call.args[1] for call in ctx._nudge.call_args_list), 2000)
         input_mock.mouseUp.assert_called_once_with(button="right")
         self.assertEqual(input_mock.PAUSE, 0.02)
-        self.assertEqual(mouse.position_writes, [(320, 240)])
+        self.assertEqual(mouse.position_writes, [(400, 210), (320, 240)])
 
     def test_homing_view_uses_configured_zoom_out_duration(self):
         ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True), _nudge=mock.Mock())
@@ -1648,15 +1723,11 @@ class TestRaidHomeActions(unittest.TestCase):
 
         with mock.patch("pynput.mouse.Controller", return_value=mouse), \
                 mock.patch("core.time.monotonic", side_effect=lambda: next(clock)), \
-                mock.patch("core.pyautogui.size", return_value=(800, 600)), \
-                mock.patch("core.pyautogui.position", return_value=(320, 240)), \
+                mock.patch("core.pyautogui.size", return_value=(3840, 2160)), \
                 mock.patch("core.inp", input_mock):
             self.assertTrue(homing.prepare_view())
 
-        self.assertEqual(
-            ctx._nudge.call_args_list,
-            [mock.call(80, 60)] + [mock.call(0, 100)] * 3,
-        )
+        self.assertEqual(ctx._nudge.call_args_list, [mock.call(0, 100)] * 3)
         pan_sleeps = [call.args[0] for call in ctx.sleep.call_args_list[-3:]]
         self.assertEqual(len(pan_sleeps), 3)
         for duration in pan_sleeps:

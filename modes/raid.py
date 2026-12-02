@@ -385,6 +385,8 @@ class RaidMode(Mode):
             score = 0.0
             for name in (a["off_image"], a["on_image"]):
                 t = cv2.imread(str(data_path("images", name)), cv2.IMREAD_GRAYSCALE)
+                if t is None:
+                    continue
                 t = cv2.resize(t, (grey.shape[1], grey.shape[0]))
                 score = max(score, float(cv2.matchTemplate(grey, t, cv2.TM_CCOEFF_NORMED).max()))
             if score < 0.7:
@@ -398,9 +400,9 @@ class RaidMode(Mode):
         yy, xx = np.mgrid[:H, :W]
         d = np.hypot(xx - W / 2, yy - H / 2) / (w / 2)  # 1.0 = edge of the template disc
         inner, ring = d < 0.9, (d > 1.05) & (d < 1.6)
-        sword = float(np.percentile(hsv[..., 2][inner], 95))
+        sword = float(np.percentile(hsv[..., 2][inner], 95)) if inner.any() else 0.0
         blue = ((hsv[..., 0] > 85) & (hsv[..., 0] < 115) & (hsv[..., 1] > 120) & (hsv[..., 2] > 150))
-        glow = float(blue[ring].mean())
+        glow = float(blue[ring].mean()) if ring.any() else 0.0
         info = f"match {score:.2f}, sword brightness {sword:.0f}, ring glow {glow:.2f}"
         if getattr(ctx, "config", {}).get("debug_images", False):
             try:
@@ -725,7 +727,14 @@ class RaidMode(Mode):
                     result = "END"
                     break
                 if self.raid_results_visible(ctx, raid_s["images"]):
-                    ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
+                    if boss_fight and (
+                        boss_counter_waiting
+                        or (now - start > f["min_seconds"] and hud.enemies_zero(hud.enemies_img()))
+                    ):
+                        self.boss_dead = True
+                        ctx.log(f"Enemies counter is 0 with Raid end screen: boss defeated ({now - start:.0f}s)")
+                    else:
+                        ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
                     result = "END"
                     break
 

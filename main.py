@@ -26,7 +26,7 @@ from core import (ROOT, Context, active_profile, create_profile, list_profiles, 
                   window_size_fits_screen, window_state)
 from modes import MODES
 from modes.afk import normalize_click_rate
-from modes.mob_farm import TARGETED, TIMED, click_points, farm_names
+from modes.mob_farm import TARGETED, TIMED, click_points, farm_names, safe_name
 from onboarding import ImageGuide
 from overlay import ClickOverlay
 
@@ -197,9 +197,14 @@ class FlatButton(tk.Label):
         super().__init__(parent, text=text, bg=bg, fg=fg, font=f(size, "bold" if bold else "normal"),
                          padx=padx, pady=pady, cursor="hand2")
         self.command, self.colours, self.enabled = command, (bg, hover, fg), True
-        self.bind("<Enter>", lambda e: self.enabled and self.config(bg=hover))
-        self.bind("<Leave>", lambda e: self.enabled and self.config(bg=bg))
+        self.bind("<Enter>", lambda e: self.enabled and self.config(bg=self.colours[1]))
+        self.bind("<Leave>", lambda e: self.enabled and self.config(bg=self.colours[0]))
         self.bind("<Button-1>", lambda e: self.enabled and self.command())
+
+    def set_colours(self, bg, hover, fg="#ffffff"):
+        self.colours = (bg, hover, fg)
+        if self.enabled:
+            self.config(bg=bg, fg=fg)
 
     def set_enabled(self, on):
         bg, _, fg = self.colours
@@ -318,7 +323,47 @@ class App:
         self.new_profile_btn = FlatButton(box, "+ New", self._new_profile, C["field"], C["border"], fg=C["text"],
                                           size=10, padx=10, pady=5)
         self.new_profile_btn.pack(side="left", padx=(6, 0))
+        self.pin_btn = FlatButton(box, "📌", self._toggle_always_on_top, C["field"], C["border"], fg=C["text"],
+                                  size=10, padx=8, pady=5)
+        self.pin_btn.pack(side="left", padx=(6, 0))
+        self._sync_always_on_top()
         self._list_profiles()
+
+    def _update_pin_button(self, pinned):
+        if getattr(self, "pin_btn", None) is None:
+            return
+        if pinned:
+            self.pin_btn.set_colours(C["accent"], C["accent_hi"], "#ffffff")
+        else:
+            self.pin_btn.set_colours(C["field"], C["border"], C["muted"])
+
+    def _sync_always_on_top(self, config=None):
+        pinned = bool((config if config is not None else load_config()).get("always_on_top", True))
+        try:
+            self.root.attributes("-topmost", pinned)
+        except tk.TclError:
+            pass
+        self._update_pin_button(pinned)
+
+    def _toggle_always_on_top(self):
+        new = load_config()
+        pinned = not bool(new.get("always_on_top", True))
+        new["always_on_top"] = pinned
+        try:
+            out = save_config(new)
+        except Exception as e:
+            self.log(f"Couldn't save always-on-top: {e}", tag="bad")
+            return
+        try:
+            self.root.attributes("-topmost", pinned)
+        except tk.TclError as e:
+            self._update_pin_button(pinned)
+            self.log(f"Saved always-on-top, but couldn't apply it: {e}", tag="bad")
+            return
+        self._update_pin_button(pinned)
+        self.log(f"Always on top {'on' if pinned else 'off'} (saved to {out.relative_to(ROOT).as_posix()})", tag="good")
+        if self.settings_open and self.page == "settings":
+            self._build_settings()
 
     def _list_profiles(self):
         """Refreshed every time the dropdown opens, so a newly made profiles/<name>/ folder shows up."""
@@ -472,6 +517,7 @@ class App:
             self.page_tabs[page][0].config(fg=C["text"] if on else C["muted"])
 
     def _refresh_view(self):
+        self._sync_always_on_top()
         if self.settings_open:
             self.open_page(self.page)
         else:
@@ -756,7 +802,9 @@ class App:
             self.settings_msg.config(text=f"Couldn't save settings: {e}", fg=C["red"])
             return
         try:
-            self.root.attributes("-topmost", bool(new.get("always_on_top", True)))
+            pinned = bool(new.get("always_on_top", True))
+            self.root.attributes("-topmost", pinned)
+            self._update_pin_button(pinned)
         except tk.TclError as e:
             msg = f"Saved settings, but couldn't apply always-on-top: {e}"
             self.log(msg, tag="bad")
@@ -1332,18 +1380,24 @@ class App:
             action = self.raid_action
         if mode_cls.option_kind == "farms":
             farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
-            if action == "Record" and not option:
+            farm_name = safe_name(option)
+            if action == "Record" and not farm_name:
                 self.log("Type a name for the new recording first.", tag="warn")
                 return
-            if action == "Record" and (save_dir("farms") / farm_type / f"{option}.json").exists():
-                self.log(f"'{option}' already exists - it will be replaced when you press F8.", tag="warn")
+            if action == "Record" and (save_dir("farms") / farm_type / f"{farm_name}.json").exists():
+                self.log(f"'{farm_name}' already exists - it will be replaced when you press F8.", tag="warn")
             if action == "Play" and not option:
                 self.log("Pick a recording first (switch to Record to make one).", tag="warn")
                 return
         self._remember_option()
         if mode_cls.name != "Auto-clicker":
             self._hide_clicks()
-        self.ctx = Context(load_config(), self.log, option)  # config is re-read every start
+        try:
+            cfg = load_config()
+        except Exception as e:
+            self.log(f"Couldn't load config.json: {e}", tag="bad")
+            return
+        self.ctx = Context(cfg, self.log, option)  # config is re-read every start
         self.ctx.action = action
         self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
         start_delay = self.ctx.config.get("start_delay", 5)
@@ -1439,6 +1493,9 @@ class App:
         self.text.config(state="normal")
         self.text.insert("end", stamp + "  ", "time")
         self.text.insert("end", msg + "\n", tag or ())
+        idx = self.text.index("end-1c")
+        if isinstance(idx, str) and int(idx.split(".")[0]) > 1000:
+            self.text.delete("1.0", "end-1000l")
         self.text.see("end")
         self.text.config(state="disabled")
         loop = re.search(r"Loop (\d+) done", msg)
