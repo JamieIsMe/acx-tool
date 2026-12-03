@@ -8,6 +8,6 @@ dist/
 package/
 *.spec
 shared/images/unranked_cards/
-/AGENTS.md
+AGENTS.md
 local.json
 /tests/__pycache__
