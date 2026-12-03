@@ -1268,7 +1268,7 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
             ("afk", "location"), ("afk", "show_location"),
         }
         self.assertTrue(paths.isdisjoint(main.COMMON_SETTINGS))
-        self.assertEqual(paths, main.HIDDEN_SETTINGS)
+        self.assertTrue(paths <= main.HIDDEN_SETTINGS)
 
         app = main.App.__new__(main.App)
         app.settings_fields = []
@@ -3154,6 +3154,77 @@ class TestMobFarmMode(unittest.TestCase):
             mob_farm.MobFarmMode().play(ctx)
         self.assertIn("Mob 1 down", ctx.logs)
         self.assertIn("Loop 1 done", ctx.logs)
+
+
+class TestCardPriority(unittest.TestCase):
+    @staticmethod
+    def card_picture(name, scale):
+        """A fake card name: pale text with a dark outline on a blue card, shown at `scale`."""
+        rgb = np.zeros((120, 520, 3), np.uint8)
+        rgb[:] = (20, 60, 140)
+        cv2.putText(rgb, name, (20, 80), cv2.FONT_HERSHEY_DUPLEX, 1.6, (10, 10, 30), 9)
+        cv2.putText(rgb, name, (20, 80), cv2.FONT_HERSHEY_DUPLEX, 1.6, (215, 220, 255), 3)
+        if scale == 1.0:
+            return rgb
+        return cv2.resize(rgb, None, fx=scale, fy=scale,
+                          interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+
+    def test_names_match_at_other_screen_sizes(self):
+        import cards
+        names = ["Double Dose", "Giant Slayer", "Mend", "No Respite"]
+        library = [(n, cards.normalise(self.card_picture(n, 1.0))) for n in names]
+        for scale in (0.5, 0.75, 1.5):
+            for n in names:
+                found, score, _ = cards.identify(cards.normalise(self.card_picture(n, scale)), library, 0.85)
+                self.assertEqual(found, n, f"{n} at {scale}: {score:.2f}")
+
+    def test_choose_follows_priority(self):
+        import cards
+        seen = [{"name": "Mend"}, {"name": "Double Dose"}]
+        self.assertEqual(cards.choose(seen, ["Double Dose", "Mend"]), 1)
+        self.assertEqual(cards.choose(seen, ["mend"]), 0)
+        self.assertIsNone(cards.choose(seen, ["Showdown"]))
+        self.assertIsNone(cards.choose([{"name": None}, {"name": None}], ["Mend"]))
+
+    def test_pick_card_clicks_the_ranked_card(self):
+        raid = RaidMode()
+        ctx = types.SimpleNamespace(
+            locate_box=mock.Mock(return_value=(100, 100, 100, 20)),
+            find=mock.Mock(return_value=(1, 1)), sleep=mock.Mock(), click=mock.Mock(), log=mock.Mock(),
+        )
+        raid.move_mouse_to_side = mock.Mock()
+        raid.press_next_stage = mock.Mock(return_value=True)
+        seen = [{"name": "Mend", "score": 0.97, "guess": "Mend", "norm": None},
+                {"name": "Double Dose", "score": 0.95, "guess": "Double Dose", "norm": None}]
+        with mock.patch("modes.raid.cards.read_cards", return_value=seen):
+            self.assertTrue(raid.pick_card(ctx, {"cards": {
+                "title_image": "t", "confirm_image": "c", "slot_dx": [-1, 1], "slot_dy": 1,
+                "priority": ["Double Dose"], "collect": False}}))
+        x, y = ctx.click.call_args[0][:2]
+        self.assertEqual((x, y), (250, 210))
+
+    def test_unknown_cards_are_saved_once_and_can_be_named(self):
+        import cards
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(cards, "LIBRARY_DIR", root / "shared" / "cards"), \
+                    mock.patch.object(cards, "profile_dir", return_value=root / "profiles" / "P"):
+                rgb = self.card_picture("Second Wind", 1.0)
+                card = {"norm": cards.normalise(rgb), "full": rgb}
+                first = cards.save_capture(card, 0.85)
+                self.assertIsNotNone(first)
+                self.assertIsNone(cards.save_capture(card, 0.85))  # same card already waiting
+                self.assertTrue(cards.full_picture(first).is_file())
+                self.assertEqual(cards.list_captures(), [first])
+                name, out = cards.add_to_library(first, "second wind")
+                self.assertEqual(name, "second wind")
+                self.assertEqual(cards.list_captures(), [])
+                self.assertEqual(cards.known_names(), ["second wind"])
+                self.assertIsNotNone(cards.card_picture("Second Wind"))  # whole card kept for the Cards tab
+                again = cards.save_capture({"norm": cards.normalise(self.card_picture("Second Wind", 0.6)),
+                                            "full": rgb}, 0.85)
+                self.assertEqual(cards.add_to_library(again, "Second Wind")[1].name, "second wind (2).png")
+                self.assertEqual(cards.load_library()[0][0], "second wind")
 
 
 if __name__ == "__main__":

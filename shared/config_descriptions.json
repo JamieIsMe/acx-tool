@@ -70,7 +70,15 @@
       "title_image": "Image used to recognize the card-selection screen between stages.",
       "confirm_image": "Image used to recognize the control for starting the next stage.",
       "slot_dx": "Horizontal offsets used to find the card choices relative to the menu center.",
-      "slot_dy": "Vertical offset used to find the card choices relative to the menu center."
+      "slot_dy": "Vertical offset used to find the card choices relative to the menu center.",
+      "priority": "Card names in the order they're picked (top first). Edited in the Cards tab.",
+      "collect": "Save cards that aren't known yet (for naming in the Cards tab).",
+      "min_score": "How closely a card's name must match a known card (0-1).",
+      "card_w": "Card width, in widths of the card title image.",
+      "card_top": "Top of the cards below the title centre, in title widths.",
+      "card_h": "Card height, in title widths.",
+      "name_top": "Top of the band searched for the card name, below the title centre, in title widths.",
+      "name_bottom": "Bottom of the band searched for the card name, in title widths."
     },
     "end": {
       "max_seconds": "Maximum time to handle the Results and Retry screens before recovery.",
