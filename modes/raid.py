@@ -29,6 +29,14 @@ import cards
 from core import HUD, OPPOSITE, ROOT, Homing, data_path, route_path
 from . import Mode, register
 
+# Raid tab homing tasks: action -> (saved spot, capture a new picture first)
+SPOT_ACTIONS = {
+    "home": ("home", False), "reset_home": ("home", True),
+    "small_chest": ("small_chest", False), "set_small_chest": ("small_chest", True),
+    "big_chest": ("big_chest", False), "set_big_chest": ("big_chest", True),
+}
+SPOT_LABELS = {"home": "home", "small_chest": "small chest spot", "big_chest": "big chest spot"}
+
 
 def _split(events):
     """Events -> segments: ("walk", [(t, action, key)...]) / ("fight", None) / ("stage", None)."""
@@ -90,7 +98,7 @@ class RaidMode(Mode):
 
     def run(self, ctx):
         s = self.settings(ctx)
-        if ctx.action in ("home", "reset_home"):
+        if ctx.action in SPOT_ACTIONS:
             self.run_home_action(ctx, s)
             return
         img = s["images"]
@@ -196,23 +204,25 @@ class RaidMode(Mode):
         route = settings["maps"].get(ctx.option, {"route": ctx.option})["route"]
         route_name = Path(route).stem
         homing = Homing(ctx, settings.get("home"))
-        if ctx.action == "home":
-            if not homing.load(route_name):
-                ctx.log(f"No saved home for '{route_name}'. Use Reset Home while at the desired spot first.")
+        spot, capture = SPOT_ACTIONS[ctx.action]
+        label = SPOT_LABELS[spot]
+        if not capture:
+            if not homing.load(route_name, spot):
+                ctx.log(f"No saved {label} for '{route_name}'. Save it while standing at the desired spot first.")
                 return
-            ctx.log(f"Trying to home to '{route_name}'")
+            ctx.log(f"Trying to home to the {label} of '{route_name}'")
             if not homing.prepare_view():
                 return
             homing.go_home()
         else:
-            ctx.log(f"Preparing camera for Reset Home on '{route_name}'; keep hands off.")
+            ctx.log(f"Preparing camera to save the {label} of '{route_name}'; keep hands off.")
             if not homing.prepare_view():
                 return
-            if homing.capture(route_name):
+            if homing.capture(route_name, spot):
                 homing.go_home()
-                ctx.log(f"Reset Home completed for '{route_name}'.")
+                ctx.log(f"Saved the {label} for '{route_name}'.")
             else:
-                ctx.log(f"Couldn't complete Reset Home for '{route_name}'; the existing home was left unchanged.")
+                ctx.log(f"Couldn't save the {label} for '{route_name}'; the existing one was left unchanged.")
 
     # ---- lobby -------------------------------------------------------------
     def pick_map(self, ctx, maps, img):

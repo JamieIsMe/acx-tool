@@ -647,10 +647,10 @@ HOME_DEFAULTS = {
 _WORK_W = 960
 
 
-def home_paths(route_name, saving=False):
-    """Resolve home files, allowing a profile override for shared routes."""
+def home_paths(route_name, saving=False, spot="home"):
+    """Resolve a saved spot's files (the route's home, or e.g. a chest spot), allowing a profile override."""
     name = Path(route_name).stem
-    home_name = f"{name}_home"
+    home_name = f"{name}_{spot}"
     if saving:
         d = save_dir("routes") / name
     else:
@@ -815,9 +815,9 @@ class Homing:
         self.mask_ui_unit = self.ref_ui_unit
         self.mask_ui_unit_ready = False
 
-    def load(self, route_name):
-        """Load a route's home. False if it is missing."""
-        png, js = home_paths(route_name)
+    def load(self, route_name, spot="home"):
+        """Load a route's home (or another saved spot). False if it is missing."""
+        png, js = home_paths(route_name, spot=spot)
         if not (png.is_file() and js.is_file()):
             return False
         from PIL import Image
@@ -827,8 +827,8 @@ class Homing:
         self.cal = json.loads(js.read_text(encoding="utf-8"))
         return True
 
-    def capture(self, route_name):
-        """Capture a route's home and calibrate how the view moves per second of D and W."""
+    def capture(self, route_name, spot="home"):
+        """Capture a route's home (or another spot) and calibrate how the view moves per second of D and W."""
         shot = pyautogui.screenshot()
         self._set_reference(_work_image(shot))
         step = self.cfg["calibration_step_sec"]
@@ -851,7 +851,7 @@ class Homing:
         if abs(self.cal["x_per_sec_D"]) < 0.005 or abs(self.cal["y_per_sec_W"]) < 0.005:
             self.ctx.log("Calibration: the view barely changed when moving. Pick a home spot with closer scenery.")
             return False
-        png, js = home_paths(route_name, saving=True)
+        png, js = home_paths(route_name, saving=True, spot=spot)
         png.parent.mkdir(parents=True, exist_ok=True)
         shot.save(png)
         js.write_text(json.dumps(self.cal, indent=1), encoding="utf-8")

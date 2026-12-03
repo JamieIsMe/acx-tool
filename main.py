@@ -27,10 +27,17 @@ from core import (ROOT, Context, active_profile, create_profile, list_profiles, 
 from modes import MODES
 from modes.afk import normalize_click_rate
 from modes.mob_farm import TARGETED, TIMED, click_points, farm_names, safe_name
+from modes.raid import SPOT_ACTIONS as RAID_SPOT_ACTIONS
 from cards_tab import CardsTab
 from onboarding import ImageGuide
 from overlay import ClickOverlay
 
+# Raid task menu (None = separator)
+RAID_SPOT_MENU = (
+    ("home", "Perform Homing"), ("reset_home", "Reset Home"), (None, None),
+    ("small_chest", "Home to Small Chest"), ("set_small_chest", "Set Small Chest Spot"), (None, None),
+    ("big_chest", "Home to Big Chest"), ("set_big_chest", "Set Big Chest Spot"),
+)
 NO_PROFILE = "Shared"  # profile dropdown entry for "no profile": shared files only
 DEFAULT_WINDOW_GEOMETRY = "600x600"
 
@@ -844,6 +851,10 @@ class App:
             description = {
                 "home": "Moves to the saved home position for the selected route.",
                 "reset_home": "Captures this location as the route's home position, then returns to it.",
+                "small_chest": "Moves to the saved small chest spot in the boss room (test homing there).",
+                "set_small_chest": "Stand next to the small chest after the boss: saves this spot, then returns to it.",
+                "big_chest": "Moves to the saved big chest spot in the boss room (test homing there).",
+                "set_big_chest": "Stand next to the big chest after the boss: saves this spot, then returns to it.",
             }.get(self.raid_action, description)
         tk.Label(inner, text=description, bg=C["panel"], fg=C["muted"], font=f(10),
                  wraplength=520, justify="left").pack(anchor="w", pady=(4, 0))
@@ -865,15 +876,18 @@ class App:
                 self.raid_action_btns[value] = button
             self.raid_home_menu_btn = tk.Label(
                 seg, text="▾", font=f(10, "bold"), padx=12, pady=5, cursor="hand2",
-                bg=C["accent"] if self.raid_action in ("home", "reset_home") else C["field"],
-                fg="#ffffff" if self.raid_action in ("home", "reset_home") else C["muted"],
+                bg=C["accent"] if self.raid_action in RAID_SPOT_ACTIONS else C["field"],
+                fg="#ffffff" if self.raid_action in RAID_SPOT_ACTIONS else C["muted"],
             )
             self.raid_home_menu_btn.pack(side="left")
             home_menu = tk.Menu(
                 self.raid_home_menu_btn, tearoff=False, bg=C["field"], fg=C["text"],
                 activebackground=C["accent"], activeforeground="#ffffff",
             )
-            for value, label in (("home", "Perform Homing"), ("reset_home", "Reset Home")):
+            for value, label in RAID_SPOT_MENU:
+                if value is None:
+                    home_menu.add_separator()
+                    continue
                 marker = "✓ " if value == self.raid_action else ""
                 home_menu.add_command(
                     label=marker + label,
@@ -1279,7 +1293,7 @@ class App:
 
     def _set_raid_action(self, action):
         if (self.running() or self.current is not self.raid_mode
-                or action not in ("play", "record", "home", "reset_home")):
+                or action not in ("play", "record", *RAID_SPOT_ACTIONS)):
             return
         if action == self.raid_action:
             return
@@ -1378,8 +1392,9 @@ class App:
         if mode_cls.name == "Record Route" and not active_profile():
             self.log("Select a profile before recording a route.", tag="warn")
             return
-        if self.current is self.raid_mode and self.raid_action == "reset_home" and not active_profile():
-            self.log("Select a profile before using Reset Home.", tag="warn")
+        if (self.current is self.raid_mode and self.raid_action in ("reset_home", "set_small_chest", "set_big_chest")
+                and not active_profile()):
+            self.log("Select a profile before saving a home or chest spot.", tag="warn")
             return
         action = self.action_var.get() if mode_cls.actions else ""
         if mode_cls is self.raid_mode:
