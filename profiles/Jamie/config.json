@@ -1,1 +1,12 @@
-{}
+{
+  "always_on_top": false,
+  "raid": {
+    "cards": {
+      "priority": [
+        "Quickcast",
+        "Mend",
+        "Showdown"
+      ]
+    }
+  }
+}

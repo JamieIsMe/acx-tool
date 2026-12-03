@@ -7,7 +7,7 @@ Raid:    random spawn -> walk to the route's home spot by watching the screen (c
            - counter reaches 0          -> room clear, walk back to the route spot, continue
            - counter stops changing     -> enemies are probably out of range: walk a small
                                            expanding square to find them, then walk back
-         After each stage a "Choose a card" menu appears: pick a random card, wait for the
+         After each stage a "Choose a card" menu appears: pick a card (raid.cards.priority, else random), wait for the
          next stage to load, and continue the route (F7 markers in the recording).
          After the route ends (boss room), keep fighting the same way until the boss is beaten.
 End:     walk to the small chest, press E, click through "Items Obtained", click Retry, confirm
@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import pyautogui
 
+import cards
 from core import HUD, OPPOSITE, ROOT, Homing, data_path, route_path
 from . import Mode, register
 
@@ -542,10 +543,13 @@ class RaidMode(Mode):
         tx, ty, tw, th = title
         slot_centres = [(int(tx + tw / 2 + dx * tw), int(ty + th / 2 + c["slot_dy"] * tw)) for dx in c["slot_dx"]]
 
-        # Any card will do: pick one at random (clicking the middle of the card, not its text).
+        # The card highest on raid.cards.priority, else any card at random (clicking the middle of the card).
         n = len(slot_centres)
-        i = random.randint(0, n - 1)
-        target, label = slot_centres[i], f"{['left', 'right'][i] if n == 2 else f'card {i + 1}'} card (random)"
+        slots = [['left', 'right'][i] if n == 2 else f"card {i + 1}" for i in range(n)]
+        i, name = self.choose_card(ctx, c, title, slots)
+        if i is None:
+            i = random.randint(0, n - 1)
+        target, label = slot_centres[i], f"{slots[i]} card ({name or 'random'})"
 
         for attempt in range(1, 4):
             ctx.log(f"Picking card: {label}" + (f" (attempt {attempt})" if attempt > 1 else ""))
@@ -571,6 +575,36 @@ class RaidMode(Mode):
             ctx.log("Card click didn't register; retrying")
         ctx.log("Couldn't pick a card after 3 tries; check images/card_title.png and next_stage.png")
         return False
+
+    def choose_card(self, ctx, c, title, slots):
+        """Read the offered cards' names. Returns (index, name) of the card highest on raid.cards.priority,
+        or (None, None). Cards that aren't known yet are saved for naming in the Cards tab."""
+        try:
+            seen = cards.read_cards(ctx, title, c)
+        except Exception as e:  # reading the cards must never stop a raid
+            ctx.log(f"Couldn't read the cards ({type(e).__name__}: {e}); picking at random")
+            return None, None
+        parts = []
+        for slot, card in zip(slots, seen):
+            if card["name"]:
+                parts.append(f"{slot} {card['name']} ({card['score']:.2f})")
+            elif card["guess"]:
+                parts.append(f"{slot} unknown (closest {card['guess']} {card['score']:.2f})")
+            else:
+                parts.append(f"{slot} unknown")
+        ctx.log("Cards offered: " + ", ".join(parts))
+        if cards.setting(c, "collect"):
+            for card in seen:
+                if card["name"] is None:
+                    try:
+                        saved = cards.save_capture(card, cards.setting(c, "min_score"))
+                    except Exception as e:
+                        ctx.log(f"Couldn't save a new card: {type(e).__name__}: {e}")
+                        continue
+                    if saved:
+                        ctx.log(f"New card saved for naming in the Cards tab ({saved.name})")
+        i = cards.choose(seen, c.get("priority", []))
+        return (i, seen[i]["name"]) if i is not None else (None, None)
 
     def fight_until_results(self, ctx, s, img, start=None):
         start = start or time.time()
