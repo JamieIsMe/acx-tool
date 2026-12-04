@@ -13,3 +13,4 @@ card_captures/
 AGENTS.md
 local.json
 /tests/__pycache__
+profiles/*/webhook_config.json
