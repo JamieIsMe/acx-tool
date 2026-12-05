@@ -26,6 +26,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -p "test_*.py"
+
       - name: Build ACX-Tool.exe
         run: >
           pyinstaller --noconfirm --onefile --windowed --name ACX-Tool

@@ -13,6 +13,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import simpledialog, ttk
@@ -74,7 +75,7 @@ KEYBIND_SETTINGS = {
 }
 KEYSYM_ALIASES = {
     "return": "enter", "kp_enter": "enter", "escape": "esc",
-    "backspace": "backspace", "prior": "pgup", "next": "pgdn",
+    "backspace": "backspace", "prior": "page_up", "next": "page_down",
     "control_l": "ctrl", "control_r": "ctrl",
     "shift_l": "shift", "shift_r": "shift",
     "alt_l": "alt", "alt_r": "alt",
@@ -88,6 +89,21 @@ KEYSYM_ALIASES = {
     "quotedbl": "'", "less": ",", "greater": ".", "question": "/",
     "asciitilde": "`",
 }
+
+
+def _hotkey_spec(value):
+    """Convert a configured key name to pynput's single-key hotkey syntax."""
+    key = str(value or "").strip().lower()
+    if not key:
+        return None
+    key = KEYSYM_ALIASES.get(key, key)
+    spec = key if len(key) == 1 else f"<{key}>"
+    try:
+        keyboard.HotKey.parse(spec)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"unsupported key {value!r}") from exc
+    return spec
+
 
 # ---- look ---------------------------------------------------------------------
 C = {
@@ -225,6 +241,7 @@ class App:
         self.root = root
         self.ctx = None
         self.worker = None
+        self.hotkey_listener = None
         self.logq = queue.Queue()
         self.events = queue.Queue()  # thread-safe requests from global input listeners
         self.modes = sorted(MODES.values(), key=lambda m: (m.order, m.name))
@@ -294,14 +311,7 @@ class App:
 
         self.select_mode(self.current)
         config = load_config()
-        hotkey = str(config.get("stop_hotkey", "f8")).strip().lower() or "f8"
-        pause_hotkey = str(config.get("raid_pause_hotkey", "f9")).strip().lower()
-        hotkeys = {f"<{hotkey}>": lambda: self.events.put("stop")}
-        if pause_hotkey and pause_hotkey != hotkey:
-            hotkeys[f"<{pause_hotkey}>"] = self._request_raid_pause
-        elif pause_hotkey:
-            self.log("Raid pause hotkey matches the stop hotkey; pause shortcut is disabled.", tag="warn")
-        keyboard.GlobalHotKeys(hotkeys).start()
+        self._sync_hotkeys(config)
         self._sync_monitor(config)
         self.root.after(100, self.tick)
         _restore_saved_window(root)
@@ -478,6 +488,7 @@ class App:
             return
         self._list_profiles()
         self.profile_var.set(made)
+        self._sync_hotkeys(load_config())
         self.log(f"Profile: {made} (new: profiles/{made}/). Add config.json or images/ there for overrides.")
         self._refresh_view()
 
@@ -488,6 +499,7 @@ class App:
         set_profile("" if name == NO_PROFILE else name)
         self.profile_var.set(active_profile() or NO_PROFILE)
         self.log(f"Profile: {active_profile() or 'none (shared files only)'}")
+        self._sync_hotkeys(load_config())
         self._refresh_view()  # reload the lists, the info line or the settings for this profile
 
     def _tabs(self):
@@ -579,8 +591,11 @@ class App:
         pause_hotkey = str(config.get("raid_pause_hotkey", "f9")).strip().upper()
         pause_text = (f"{pause_hotkey} to queue/resume raid pause at Next Stage or Retry"
                       if pause_hotkey and pause_hotkey != hotkey else "raid pause shortcut disabled")
-        tk.Label(self.root, text=f"Press {hotkey} to stop at any time; {pause_text}",
-                 bg=C["bg"], fg=C["faint"], font=f(9)).pack(pady=(0, 10))
+        self.hotkey_hint = tk.Label(
+            self.root, text=f"Press {hotkey} to stop at any time; {pause_text}",
+            bg=C["bg"], fg=C["faint"], font=f(9),
+        )
+        self.hotkey_hint.pack(pady=(0, 10))
 
     # ---- tabs & option panel ----------------------------------------------------------
     def _tab_hover(self, mode, on):
@@ -890,6 +905,52 @@ class App:
         widget.focus_set()
         return "break"
 
+    def _sync_hotkeys(self, config=None):
+        config = config if config is not None else load_config()
+        old_listener = getattr(self, "hotkey_listener", None)
+        if old_listener is not None:
+            old_listener.stop()
+            old_listener.join(timeout=0.5)
+            self.hotkey_listener = None
+
+        stop_key = config.get("stop_hotkey", "f8")
+        try:
+            stop_spec = _hotkey_spec(stop_key) or _hotkey_spec("f8")
+        except ValueError as exc:
+            self.log(f"Invalid stop hotkey {stop_key!r}; using F8: {exc}", tag="warn")
+            stop_spec = _hotkey_spec("f8")
+            stop_key = "f8"
+
+        hotkeys = {stop_spec: lambda: self.events.put("stop")}
+        pause_key = config.get("raid_pause_hotkey", "f9")
+        pause_spec = None
+        if pause_key:
+            try:
+                pause_spec = _hotkey_spec(pause_key)
+            except ValueError as exc:
+                self.log(f"Invalid raid pause hotkey {pause_key!r}; pause shortcut disabled: {exc}", tag="warn")
+            else:
+                if pause_spec == stop_spec:
+                    self.log("Raid pause hotkey matches the stop hotkey; pause shortcut is disabled.", tag="warn")
+                elif pause_spec:
+                    hotkeys[pause_spec] = self._request_raid_pause
+
+        try:
+            self.hotkey_listener = keyboard.GlobalHotKeys(hotkeys)
+            self.hotkey_listener.start()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.hotkey_listener = None
+            self.log(f"Couldn't start keyboard shortcuts: {exc}", tag="bad")
+
+        hint = getattr(self, "hotkey_hint", None)
+        if hint is not None:
+            shown_stop = str(stop_key or "f8").upper()
+            shown_pause = str(pause_key or "").upper()
+            pause_text = (f"{shown_pause} to queue/resume raid pause at Next Stage or Retry"
+                          if shown_pause and pause_spec and pause_spec != stop_spec
+                          else "raid pause shortcut disabled")
+            hint.config(text=f"Press {shown_stop} to stop at any time; {pause_text}")
+
     def _capture_setting_key(self, event, var, widget):
         if self.key_capture_widget is not widget:
             return
@@ -924,12 +985,9 @@ class App:
                 return float(text)
         if isinstance(original, float):
             return float(text)
-        try:  # lists, null and anything else: JSON, e.g. ["Shackles", "Steady Footing"]
-            return json.loads(text)
-        except ValueError:
-            if original is None:  # e.g. afk.extra_key: null -> a key name, or blank for none
-                return text.strip() or None
-            raise
+        if original is None:
+            return text.strip() or None
+        return json.loads(text)  # lists and other structured values are entered as JSON
 
     def _save_settings(self):
         new, bad = load_config(), []
@@ -946,9 +1004,25 @@ class App:
             for k in path[:-1]:
                 d = d[k]
             d[path[-1]] = value
+        for path, _original, var, widget in self.settings_fields:
+            if path not in KEYBIND_SETTINGS:
+                continue
+            value = var.get()
+            if path == ("stop_hotkey",) and not value.strip():
+                bad.append(".".join(path))
+                widget.config(highlightbackground=C["red"])
+                continue
+            if value.strip():
+                try:
+                    _hotkey_spec(value)
+                except ValueError:
+                    bad.append(".".join(path))
+                    widget.config(highlightbackground=C["red"])
         if bad:
-            msg = (f"Not saved: {', '.join(bad)} {'isn' if len(bad) == 1 else 'aren'}'t valid "
-                   f"(lists look like [\"a\", \"b\"]).")
+            hint = (" Hotkeys must be supported key names; lists use JSON like [\"a\", \"b\"]."
+                    if any(tuple(path.split(".")) in KEYBIND_SETTINGS for path in bad)
+                    else " Lists use JSON like [\"a\", \"b\"].")
+            msg = f"Not saved: {', '.join(bad)} {'isn' if len(bad) == 1 else 'aren'}'t valid.{hint}"
             self.log(msg, tag="warn")
             self.settings_msg.config(text=msg, fg=C["orange"])
             return
@@ -971,9 +1045,10 @@ class App:
             return
         destinations = {out.relative_to(ROOT).as_posix()}
         destinations.add(webhook_out.relative_to(ROOT).as_posix())
-        msg = (f"✓ Saved to {', '.join(sorted(destinations))}. Always-on-top applied now; "
+        msg = (f"✓ Saved to {', '.join(sorted(destinations))}. Always-on-top and hotkeys apply now; "
                "other settings take effect on the next Start.")
         self.log(msg, tag="good")
+        self._sync_hotkeys(load_config())
         self._sync_monitor(load_config())
         self._build_settings(msg, C["green"])  # refresh the ● marks
 
@@ -1573,6 +1648,8 @@ class App:
             self.log(f"Couldn't load config.json: {e}", tag="bad")
             return
         self.ctx = Context(cfg, self.log, option)  # config is re-read every start
+        x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
+        self.ctx.excluded_click_region = (x, y, self.root.winfo_width(), self.root.winfo_height())
         self.ctx.action = action
         self.ctx.record_use_home = self.record_use_home
         self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
@@ -1595,6 +1672,12 @@ class App:
                     mode_cls().run(self.ctx)
             except Exception as e:
                 self.log(f"Stopped: {type(e).__name__}: {e}", tag="bad")
+                if self.ctx is not None:
+                    try:
+                        for line in traceback.format_exc().rstrip().splitlines():
+                            self.ctx.log(f"Traceback: {line}")
+                    except OSError as log_error:
+                        self.log(f"Couldn't write exception traceback to the activity log: {log_error}", tag="bad")
 
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
@@ -1743,6 +1826,16 @@ class App:
         self.root.after(100, self.tick)
 
     def _on_close(self):
+        self.stop()
+        worker = getattr(self, "worker", None)
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=2)
+            if worker.is_alive():
+                print("[warn] Automation worker did not stop before the window closed.")
+        listener = getattr(self, "hotkey_listener", None)
+        if listener is not None:
+            listener.stop()
+            listener.join(timeout=0.5)
         self._stop_location_pick()
         self._stop_monitor()
         try:

@@ -18,10 +18,7 @@ git push origin v1.0.0
 ```
 To build it on your own PC instead, run `build.bat` (output in `dist\ACX-Tool\`).
 
-## Running it in the background
-Roblox ignores input while it's behind other windows, so the tool needs Roblox in front. To raid while
-you use your PC for something else, there's an experimental Remote Desktop setup in
-[`rdp-setup/`](rdp-setup/README.md): Roblox and the tool run in a second Windows session.
+Roblox ignores input while it's behind other windows, so keep Roblox in front while automation is running.
 
 ## Run from source (Windows)
 ```
@@ -46,7 +43,7 @@ Profiles store these values in `profiles/<name>/webhook_config.json`; the shared
 ## Modes
 | Mode | What it does |
 |---|---|
-| **AFK** | Clicks every 1–5 min (random) so Roblox doesn't kick you for idling. |
+| **Auto-clicker** | Clicks at a configurable rate, at the cursor or a saved screen location. |
 | **Mob Farm** | Choose timed key/click replay or enemy-detection farming from saved mob positions. |
 | **Record Route** | You play a raid once; it records your W/A/S/D movement for that map. |
 | **Raid** | Picks an available map, replays its route, fights at each room, chases enemies, then replays. |
@@ -84,10 +81,11 @@ recordings are saved under `targeted/`. Older flat recordings inside a profile r
 their format. Clicks replay at the recorded screen positions, so keep the Roblox window and camera aligned
 with where they were recorded.
 
-Enemy Detection uses `mob_farm` settings in `shared/config.json`. If `enemy_check` is enabled (default) and
-an attack icon template exists, the tool checks each mob's position and waits up to `respawn_wait_sec`
-(default 30s) for an enemy to return. It waits for the previous `leaving_combat.png` banner to clear
-before watching for the next kill. The minimum attack icon match score is 0.7. PNGs in
+Enemy Detection uses `mob_farm` settings in `shared/config.json`. Playback checks auto-attack once at startup
+and turns it on if needed. If `enemy_check` is enabled (default) and an attack icon template exists, the tool
+checks each mob's position and waits up to `respawn_wait_sec` (default 1s) for an enemy to return. It waits
+for the previous `leaving_combat.png` banner to clear before watching for the next kill. The attack icon
+match threshold is configurable with `enemy_min_score` (default 0.7). PNGs in
 `profiles/<name>/images/attack_icons/` are checked first, followed by `shared/images/attack_icons/`.
 Files are checked alphabetically within each folder, and the first template that meets the threshold wins;
 use numeric prefixes such as `01_primary.png` and `02_alternate.png` to set priority. Select your profile
@@ -96,10 +94,6 @@ attack icon PNGs to your profile's `images/attack_icons/` folder. Older `images/
 supported after the folders. The icon search area is 400x400 pixels around each mob position, clamped at
 the screen edges.
 To manually test the target icon near your cursor, run `python tests/check_icon.py` from the project root.
-
-**Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
-the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press
-Start. The circles don't block the mouse, and they disappear when you press Start or switch tab.
 
 **Lining up:** press **◎ Show clicks** to draw red circles (numbered in click order, "R" = right click) where
 the selected recording clicks. Move the camera until each mob sits in its circle, then hide them and press
@@ -133,8 +127,9 @@ A raid is **Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss*
    you at random spots, so routes with a home start from an open ground spot you choose: open
    ground in the square, with the castle street in view, that every spawn can walk to without going near
    water. Walk there, press **Start** and click back into Roblox. Keep your hands off the keyboard: the tool
-   saves a picture of the view (`<name>_home.png`), takes a few short steps to learn how the view moves
-   (`<name>_home.json`), and walks back home. Start walking when the log says **Go!**
+   captures a picture of the view (`<name>_home.png`), takes a few short steps to learn how the view moves
+   (`<name>_home.json`), and walks back home. These files are saved with the route only after the boss
+   checkpoint is recorded. Start walking when the log says **Go!**
 3. Play normally with **W A S D** only. **Don't rotate the camera**, because the replay depends on the camera
    facing the same way it did when you recorded.
 4. When you reach a room and stop to fight, **stop moving and press F6**. The waiting time is cut out of the
@@ -145,7 +140,8 @@ A raid is **Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss*
    Next Stage: for Stages 2 and 3 the tool walks you home again, then says **Go!** The boss stage
    always spawns you in the same place, so there's no homing there.
 6. Repeat for each stage. Once the boss stage is confirmed, record your movement normally; press **F6** once
-   at the end to save the complete route in your profile folder.
+   at the end to save the complete route in your profile folder. Stop/F8 before then cancels without replacing
+   the existing route or home.
 
 All stages share the same 4 rooms, so by default (`raid.reuse_first_stage`) Raid mode replays your
 **Stage 1** path for all three stages and only uses the boss part from the end of the recording. You still
@@ -153,8 +149,8 @@ play the whole raid while recording, but only Stage 1 and the walk to the boss n
 
 During playback, Raid mode walks home at the start of Stages 1–3 by comparing the screen with the home
 picture: scenery shifted sideways means you're left or right of home, smaller or bigger means behind or in
-front. It takes small steps and checks after each one (it jumps if it gets caught on something), so it never
-walks blind. The log shows "Home (5 moves, 4.6s)". Settings are under `raid.home` in `shared/config.json`. A route
+front. It takes small steps and checks after each one. If it cannot reliably track the scenery, it stops rather
+than moving blindly. The log shows "Home (5 moves, 4.6s)". Settings are under `raid.home` in `shared/config.json`. A route
 recorded without a home spot plays from wherever you spawned.
 
 When you save, the log should show **3 stage changes**. If it shows a different number, it warns you to

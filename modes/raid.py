@@ -146,8 +146,13 @@ class RaidMode(Mode):
                 state = self.play_raid(ctx, s, img, current, maps[current]) if current else "BOSS_ONLY"
             elif state == "BOSS_ONLY":
                 state = self.fight_until_results(ctx, s, img)
-            elif state == "AUTO_ATTACK_ERROR":
-                ctx.log("Raid stopped because auto-attack could not be verified in the required state.")
+            elif state in ("AUTO_ATTACK_ERROR", "HOMING_ERROR"):
+                if state == "AUTO_ATTACK_ERROR":
+                    ctx.log("Raid stopped because auto-attack could not be verified in the required state.")
+                else:
+                    ctx.log("Raid stopped because homing did not complete safely.")
+                break
+            elif state == "STOP":
                 break
             elif state in ("NO_PROGRESS", "TIMEOUT"):
                 if self.raid_over(ctx, img):
@@ -210,14 +215,17 @@ class RaidMode(Mode):
             ctx.log(f"Trying to home to '{route_name}'")
             if not homing.prepare_view():
                 return
-            homing.go_home()
+            if not homing.go_home():
+                ctx.log(f"Could not reach the saved home for '{route_name}'.")
         else:
             ctx.log(f"Preparing camera for Reset Home on '{route_name}'; keep hands off.")
             if not homing.prepare_view():
                 return
             if homing.capture(route_name):
-                homing.go_home()
-                ctx.log(f"Reset Home completed for '{route_name}'.")
+                if homing.go_home():
+                    ctx.log(f"Reset Home completed for '{route_name}'.")
+                else:
+                    ctx.log(f"New home saved for '{route_name}', but the character did not return to it.")
             else:
                 ctx.log(f"Couldn't complete Reset Home for '{route_name}'; the existing home was left unchanged.")
 
@@ -291,13 +299,14 @@ class RaidMode(Mode):
             if not homing.prepare_view():
                 if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
                     return "AUTO_ATTACK_ERROR"
-                return None
+                return "HOMING_ERROR"
             has_home = homing.load(home_name)
             if not has_home:
                 ctx.log("This route has no home spot, so starting from where you spawned.")
             else:
                 ctx.log("Walking home")
-                homing.go_home()
+                if not homing.go_home():
+                    return "HOMING_ERROR"
             if not self.ensure_auto_attack(ctx, s):
                 ctx.log("Cannot confirm auto-attack is on after homing; stopping the raid.")
                 return "AUTO_ATTACK_ERROR"
@@ -317,15 +326,17 @@ class RaidMode(Mode):
                 # Never walk while a card menu / Next Stage is up: that walk belongs to the next stage.
                 if ctx.locate_box(cards["title_image"]) or ctx.find(cards.get("confirm_image")):
                     ctx.log("Card menu showing before a walk; handling the stage change first")
-                    if self.wait_for_stage(ctx, s, img) == "END":
-                        return "END"
+                    stage_result = self.wait_for_stage(ctx, s, img)
+                    if stage_result != "OK":
+                        return stage_result
                 before = self.hud.room_img() if 2 <= floor_number <= 4 and not self.in_boss_stage else None
                 self.walk(ctx, data)
                 if before is not None and not self.hud.changed(before, self.hud.room_img()):
                     ctx.log("Note: room counter didn't change during this walk")
             elif kind == "stage":
-                if self.wait_for_stage(ctx, s, img) == "END":
-                    return "END"
+                stage_result = self.wait_for_stage(ctx, s, img)
+                if stage_result != "OK":
+                    return stage_result
                 stages_seen += 1
                 entering_boss = stages_seen == stages
                 if entering_boss:  # this was the change into the boss stage
@@ -342,10 +353,11 @@ class RaidMode(Mode):
                     if not homing.prepare_view():
                         if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
                             return "AUTO_ATTACK_ERROR"
-                        return None
+                        return "HOMING_ERROR"
                     if has_home:
                         ctx.log("Walking home")
-                        homing.go_home()
+                        if not homing.go_home():
+                            return "HOMING_ERROR"
                     if not self.ensure_auto_attack(ctx, s):
                         ctx.log("Cannot confirm auto-attack is on after homing; stopping the raid.")
                         return "AUTO_ATTACK_ERROR"
@@ -375,7 +387,9 @@ class RaidMode(Mode):
                     floor_number += 1
                 if upcoming[:1] != ["stage"]:
                     if self.pick_card(ctx, s):
-                        self.wait_for_stage(ctx, s, img)
+                        stage_result = self.wait_for_stage(ctx, s, img)
+                        if stage_result != "OK":
+                            return stage_result
 
         if ctx.stopped:
             return None
@@ -499,7 +513,7 @@ class RaidMode(Mode):
                 self.card_picked = False
                 return "OK"
             ctx.sleep(0.15, exact=True)
-        ctx.log("Next stage not detected in time; continuing anyway")
+        ctx.log("Next stage not detected in time")
         self.card_picked = False
         return "TIMEOUT"
 
@@ -643,18 +657,21 @@ class RaidMode(Mode):
         self.boss_seen = False
         self.boss_dead = False
         self.in_boss_fight = True
-        deadline = start + s.get("raid_timeout_sec", 900)
+        deadline = self.raid_started_at + s.get("raid_timeout_sec", 900)
         ctx.log("Boss phase: fighting until the boss is defeated")
         last_note = time.time()
         try:
-            while not ctx.stopped and time.time() < deadline:
+            while not ctx.stopped and time.monotonic() < deadline:
                 if time.time() - last_note > 20:
                     ctx.log(f"Boss phase: still fighting ({time.time() - start:.0f}s into raid)")
                     last_note = time.time()
                 c = s["cards"]
                 if ctx.locate_box(c["title_image"]) or ctx.find(c.get("confirm_image")):
-                    if self.wait_for_stage(ctx, s, img) == "END":
+                    stage_result = self.wait_for_stage(ctx, s, img)
+                    if stage_result == "END":
                         return "END"
+                    if stage_result != "OK":
+                        return stage_result
                 r = self.fight(ctx, s["fight"], return_home=False)
                 if r == "END":
                     if self.boss_dead:
@@ -672,7 +689,8 @@ class RaidMode(Mode):
             self.in_boss_fight = False
         if not ctx.stopped:
             ctx.log("Raid timed out")
-        return "RECOVER"
+            return "TIMEOUT"
+        return "STOP"
 
     def walk(self, ctx, events):
         """Replay recorded key events at their recorded times (W/A/S/D, Space, and Q for dash).
@@ -1025,11 +1043,12 @@ class RaidMode(Mode):
     def recover(self, ctx, img):
         if self.raid_over(ctx, img):
             return "END"
-        if self.pick_card(ctx, self.settings(ctx)):
-            return "BOSS_ONLY"
+        cards = self.settings(ctx)["cards"]
+        if ctx.locate_box(cards["title_image"]) or ctx.find(cards.get("confirm_image")):
+            ctx.log("Raid stage is uncertain after recovery; stopping instead of assuming the boss stage.")
+            return "STOP"
         if self.hud.setup():
-            # Mid-raid but lost on the route: fight/search in place until the boss is done.
-            ctx.log("Recovered mid-raid; fighting in place")
-            return "BOSS_ONLY"
+            ctx.log("Raid stage is uncertain after recovery; stopping instead of assuming the boss stage.")
+            return "STOP"
         ctx.sleep(2.0)
         return "LOBBY"

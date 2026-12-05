@@ -2,11 +2,14 @@
 
 import json
 import math
+import os
 import platform
 import random
 import re
+import tempfile
 import threading
 import time
+from io import BytesIO
 from pathlib import Path
 
 # Windows display scaling (125%, 150%...) breaks screen coordinates unless we opt in to DPI awareness.
@@ -83,7 +86,7 @@ def set_profile(name):
     local = _read_local()
     local["profile"] = _profile
     try:
-        LOCAL_PATH.write_text(json.dumps(local, indent=1), encoding="utf-8")
+        _write_json(LOCAL_PATH, local)
     except Exception:
         pass
     return _profile
@@ -188,7 +191,7 @@ def save_window_geometry(geometry, state="normal", bounds=None):
     local["window_state"] = state
     if bounds is not None:
         local["window_bounds"] = list(bounds)
-    LOCAL_PATH.write_text(json.dumps(local, indent=1), encoding="utf-8")
+    _write_json(LOCAL_PATH, local)
 
 
 def create_profile(name):
@@ -371,7 +374,66 @@ def _drop(d, path):
 
 
 def _write_json(path, data):
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_bytes(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def atomic_write_bytes(path, data):
+    """Replace a file only after its full contents have been written successfully."""
+    atomic_write_many({path: data})
+
+
+def atomic_write_many(files):
+    """Write related files together, restoring their previous versions if replacement fails."""
+    prepared, backups, installed = [], [], []
+    try:
+        for path, data in files.items():
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(
+                prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+            )
+            prepared.append((path, temporary))
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(data)
+
+        for path, _ in prepared:
+            if path.exists():
+                descriptor, backup = tempfile.mkstemp(
+                    prefix=f".{path.name}.", suffix=".bak", dir=path.parent
+                )
+                os.close(descriptor)
+                os.unlink(backup)
+                os.replace(path, backup)
+                backups.append((path, backup))
+
+        for path, temporary in prepared:
+            os.replace(temporary, path)
+            installed.append(path)
+    except BaseException as error:
+        rollback_errors = []
+        for path in reversed(installed):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        for path, backup in reversed(backups):
+            try:
+                if Path(backup).exists():
+                    os.replace(backup, path)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        for _, temporary in prepared:
+            try:
+                Path(temporary).unlink(missing_ok=True)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        if rollback_errors:
+            raise OSError(
+                f"Atomic file replacement failed and rollback was incomplete: {rollback_errors[0]}"
+            ) from error
+        raise
+    for _, backup in backups:
+        Path(backup).unlink()
 
 
 def save_config(new):
@@ -487,10 +549,7 @@ class Context:
         """A *real* relative mouse movement. Roblox only notices hover from relative movement;
         pydirectinput's moveRel is absolute unless relative=True."""
         if inp is pyautogui:
-            try:
-                pyautogui.moveRel(dx, dy)
-            except TypeError:
-                pyautogui.moveRel(dx, dy)
+            pyautogui.moveRel(dx, dy)
         else:
             try:
                 inp.moveRel(dx, dy, relative=True)
@@ -844,6 +903,7 @@ class Homing:
         self.ref_ui_unit = None
         self.mask_ui_unit = None
         self.mask_ui_unit_ready = False
+        self.pending_capture = None
 
     def prepare_view(self):
         """Zoom out and set the camera to the top-down homing view."""
@@ -917,7 +977,7 @@ class Homing:
         self.cal = json.loads(js.read_text(encoding="utf-8"))
         return True
 
-    def capture(self, route_name):
+    def capture(self, route_name, defer_save=False):
         """Capture a route's home and calibrate how the view moves per second of D and W."""
         shot = pyautogui.screenshot()
         self._set_reference(_work_image(shot))
@@ -929,7 +989,6 @@ class Homing:
         self._hold({"w": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
         fwd = self.look()
         self._hold({"s": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
-        need = self.cfg["min_points"]
         if not all(self._reliable_measurement(m) for m in (base, right, fwd)):
             self.ctx.log("Couldn't see enough scenery to calibrate. Pick a home spot with more of the street in view.")
             return False
@@ -941,10 +1000,28 @@ class Homing:
         if abs(self.cal["x_per_sec_D"]) < 0.005 or abs(self.cal["y_per_sec_W"]) < 0.005:
             self.ctx.log("Calibration: the view barely changed when moving. Pick a home spot with closer scenery.")
             return False
+        image = BytesIO()
+        shot.save(image, format="PNG")
+        self.pending_capture = (Path(route_name).stem, image.getvalue(), dict(self.cal))
+        if not defer_save:
+            self.save_capture(route_name)
+        return True
+
+    def save_capture(self, route_name, additional_files=None):
+        """Persist a successful capture, optionally deferred until route recording completes."""
+        if self.pending_capture is None:
+            return False
+        captured_name, image, calibration = self.pending_capture
+        if captured_name != Path(route_name).stem:
+            raise ValueError("The pending home capture belongs to a different route.")
         png, js = home_paths(route_name, saving=True)
-        png.parent.mkdir(parents=True, exist_ok=True)
-        shot.save(png)
-        js.write_text(json.dumps(self.cal, indent=1), encoding="utf-8")
+        files = {
+            png: image,
+            js: (json.dumps(calibration, indent=1) + "\n").encode("utf-8"),
+        }
+        files.update(additional_files or {})
+        atomic_write_many(files)
+        self.pending_capture = None
         return True
 
     # ---- seeing --------------------------------------------------------------------------------------
@@ -1037,6 +1114,7 @@ class Homing:
         stuck, prev, start, confirmations = 0, None, time.time(), 0
         forward_calibration_attempted = False
         last_measure = None
+        unreliable_measurements = 0
         for move in range(1, c["max_moves"] + 1):
             if self.ctx.stopped:
                 return False
@@ -1049,15 +1127,17 @@ class Homing:
             )
             if not self._reliable_measurement(m):
                 confirmations = 0
-                if prev is None or prev > 8:
-                    self.ctx.log(
-                        "Homing: scenery match is too weak or clustered; jumping forward with Space (W=0.30s)"
-                    )
-                    self._hold({"w": 0.3, "space": 0.3})
-                else:
-                    self.ctx.log("Homing: scenery briefly lost near home; retrying without jumping")
+                unreliable_measurements += 1
+                self.ctx.log(
+                    f"Homing: scenery match is unreliable ({unreliable_measurements}/3); "
+                    "not moving without a valid measurement."
+                )
+                if unreliable_measurements >= 3:
+                    self.ctx.log("WARNING: homing stopped because scenery could not be tracked safely.")
+                    return False
                 self.ctx.sleep(c["settle_sec"], exact=True)
                 continue
+            unreliable_measurements = 0
             if "y_per_sec_W" not in self.cal and not forward_calibration_attempted:
                 forward_calibration_attempted = True
                 if self._calibrate_forward_y(m):

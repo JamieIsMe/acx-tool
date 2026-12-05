@@ -3,7 +3,7 @@
   "human_jitter": "Adds a small random delay to automated actions so they are not all timed identically.",
   "log_file": "File name used for the activity log written by the app.",
   "stop_hotkey": "Keyboard shortcut that immediately stops the running automation.",
-  "raid_pause_hotkey": "Keyboard shortcut to queue or resume a raid pause at the next stage or retry (restart the app after changing).",
+  "raid_pause_hotkey": "Keyboard shortcut to queue or resume a raid pause at the next stage or retry; changes apply immediately.",
   "start_delay": "Seconds to wait after Start is pressed before automation begins.",
   "always_on_top": "Keep the ACX-Tool window above other windows.",
   "debug_images": "Save diagnostic images during automation to help investigate recognition problems.",
@@ -14,14 +14,14 @@
     "discord_webhook": "Discord webhook URL that receives target-game interruption notifications."
   },
   "afk": {
-    "rate_unit": "Unit used to interpret the auto-clicker rate: clicks per second or seconds between clicks.",
+    "rate_unit": "Unit used to interpret the auto-clicker rate: clicks per second or milliseconds between clicks.",
     "rate_value": "Auto-clicker speed, interpreted according to the selected rate unit.",
     "location_mode": "Choose whether auto-clicks use the current cursor position or a saved screen location.",
     "location": "Saved screen coordinates used when location mode is set to a fixed position.",
     "show_location": "Show the saved auto-click position on screen while the app is running.",
-    "interval_min_sec": "Shortest random pause between anti-idle actions, in seconds.",
-    "interval_max_sec": "Longest random pause between anti-idle actions, in seconds.",
-    "click_position": "Choose whether clicks use the saved position or the cursor's current position.",
+    "interval_min_sec": "Legacy setting; no longer used by the configurable auto-clicker.",
+    "interval_max_sec": "Legacy setting; no longer used by the configurable auto-clicker.",
+    "click_position": "Legacy setting; use location_mode to choose the cursor or a saved location.",
     "extra_key": "Optional key to press along with the anti-idle action; leave blank to disable it."
   },
   "hud": {
@@ -36,14 +36,14 @@
   "mob_farm": {
     "image": "Image used to detect when the character has left combat.",
     "combat_timeout_sec": "Maximum time to wait for combat to end before continuing, in seconds.",
-    "clear_wait_sec": "Seconds to wait after combat is detected as clear.",
+    "clear_wait_sec": "Maximum seconds to wait for the previous leaving-combat image to disappear.",
     "after_kill_delay_sec": "Seconds to wait after a kill before the next farm action.",
     "post_click_wait_sec": "Seconds to wait after clicking before checking the screen again.",
     "enemy_check": "Enable attack-icon detection to look for nearby enemies.",
     "enemy_image": "Attack-icon image used to search for nearby enemies.",
     "enemy_search_radius": "Maximum pixel distance from the search center for nearby enemy icons.",
-    "enemy_min_score": "Minimum image-match score for treating an attack icon as an enemy.",
-    "respawn_wait_sec": "Seconds to wait after a respawn before resuming the farm.",
+    "enemy_min_score": "Image-match score threshold for treating an attack icon as an enemy (0-1).",
+    "respawn_wait_sec": "Maximum seconds to wait for an enemy icon to reappear near a mob position.",
     "hover_settle_sec": "Seconds to pause after moving the cursor over a target."
   },
   "raid": {
