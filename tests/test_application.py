@@ -1818,6 +1818,11 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
                 "discord_user_id": "123",
                 "discord_webhook": "https://discord.example/profile",
             }
+            (profile_root / "config.json").write_text(json.dumps({
+                "start_delay": 7,
+                "monitor": {"discord_webhook": "https://discord.example/legacy"},
+            }), encoding="utf-8")
+            (profile_root / "webhook_config.json").write_text(json.dumps(monitor), encoding="utf-8")
             with mock.patch.object(core, "SHARED_DIR", shared_dir), \
                     mock.patch.object(core, "CONFIG_PATH", config_path), \
                     mock.patch.object(core, "profile_dir", return_value=profile_root):
@@ -1831,6 +1836,42 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
         self.assertNotIn("monitor", saved_config)
         self.assertEqual(saved_webhook["discord_webhook"], monitor["discord_webhook"])
         self.assertEqual(loaded["monitor"], monitor)
+
+    def test_saving_migrates_legacy_profile_monitor_when_webhook_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_dir = root / "shared"
+            profile_root = root / "profiles" / "active"
+            shared_dir.mkdir()
+            profile_root.mkdir(parents=True)
+            (shared_dir / "config.json").write_text(json.dumps({"start_delay": 5}), encoding="utf-8")
+            (shared_dir / "webhook_config.json").write_text(json.dumps({
+                "enabled": False,
+                "roblox_game_id": "111",
+                "discord_user_id": "",
+                "discord_webhook": "",
+            }), encoding="utf-8")
+            (profile_root / "config.json").write_text(json.dumps({
+                "start_delay": 5,
+                "monitor": {
+                    "enabled": True,
+                    "discord_user_id": "123",
+                    "discord_webhook": "https://discord.example/legacy",
+                },
+            }), encoding="utf-8")
+
+            with mock.patch.object(core, "SHARED_DIR", shared_dir), \
+                    mock.patch.object(core, "CONFIG_PATH", shared_dir / "config.json"), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_root):
+                core.save_config({"start_delay": 8})
+                saved_config = json.loads((profile_root / "config.json").read_text(encoding="utf-8"))
+                loaded_monitor = core.load_webhook_config()
+
+        self.assertNotIn("monitor", saved_config)
+        self.assertTrue(loaded_monitor["enabled"])
+        self.assertEqual(loaded_monitor["discord_user_id"], "123")
+        self.assertEqual(loaded_monitor["discord_webhook"], "https://discord.example/legacy")
+        self.assertEqual(loaded_monitor["roblox_game_id"], "111")
 
     def test_settings_save_button_enables_only_after_a_change(self):
         app = main.App.__new__(main.App)
@@ -1874,6 +1915,10 @@ class TestGameMonitor(unittest.TestCase):
                 "discord_user_id": "",
                 "discord_webhook": "",
             }), encoding="utf-8")
+            (profile_dir / "config.json").write_text(json.dumps({
+                "start_delay": 8,
+                "monitor": {"discord_webhook": "https://discord.example/stale"},
+            }), encoding="utf-8")
             (profile_dir / "webhook_config.json").write_text(json.dumps({
                 "enabled": True,
                 "roblox_game_id": "222",
@@ -1884,7 +1929,7 @@ class TestGameMonitor(unittest.TestCase):
             with mock.patch.object(core, "SHARED_DIR", shared_dir), \
                     mock.patch.object(core, "CONFIG_PATH", shared_dir / "config.json"), \
                     mock.patch.object(core, "profile_dir", return_value=profile_dir):
-                loaded = core.load_webhook_config()
+                loaded = core.load_config()["monitor"]
                 core.save_webhook_config({
                     "enabled": False,
                     "roblox_game_id": "222",
@@ -1892,10 +1937,49 @@ class TestGameMonitor(unittest.TestCase):
                     "discord_webhook": "https://discord.example/profile",
                 })
                 own = json.loads((profile_dir / "webhook_config.json").read_text(encoding="utf-8"))
+                normal_config = json.loads((profile_dir / "config.json").read_text(encoding="utf-8"))
 
         self.assertTrue(loaded["enabled"])
         self.assertEqual(loaded["roblox_game_id"], "222")
         self.assertNotIn("enabled", own)
+        self.assertNotIn("monitor", normal_config)
+
+    def test_loading_legacy_profile_monitor_migrates_it_to_webhook_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_dir = root / "shared"
+            profile_dir = root / "profiles" / "active"
+            shared_dir.mkdir()
+            profile_dir.mkdir(parents=True)
+            (shared_dir / "config.json").write_text(json.dumps({"start_delay": 5}), encoding="utf-8")
+            (shared_dir / "webhook_config.json").write_text(json.dumps({
+                "enabled": False,
+                "roblox_game_id": "111",
+                "discord_user_id": "",
+                "discord_webhook": "",
+            }), encoding="utf-8")
+            (profile_dir / "config.json").write_text(json.dumps({
+                "start_delay": 8,
+                "monitor": {
+                    "enabled": True,
+                    "discord_user_id": "123",
+                    "discord_webhook": "https://discord.example/legacy",
+                },
+            }), encoding="utf-8")
+
+            with mock.patch.object(core, "SHARED_DIR", shared_dir), \
+                    mock.patch.object(core, "CONFIG_PATH", shared_dir / "config.json"), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_dir):
+                loaded = core.load_config()
+                normal_config = json.loads((profile_dir / "config.json").read_text(encoding="utf-8"))
+                webhook_override = json.loads(
+                    (profile_dir / "webhook_config.json").read_text(encoding="utf-8")
+                )
+
+        self.assertNotIn("monitor", normal_config)
+        self.assertEqual(loaded["monitor"]["discord_webhook"], "https://discord.example/legacy")
+        self.assertEqual(loaded["monitor"]["roblox_game_id"], "111")
+        self.assertEqual(webhook_override["discord_user_id"], "123")
 
     def test_discord_payload_mentions_the_configured_user(self):
         response = mock.Mock(status=204)

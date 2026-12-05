@@ -320,14 +320,36 @@ def save_webhook_config(new):
     return out
 
 
+def _migrate_legacy_monitor(config_path, webhook_path, profile=False):
+    if not config_path.is_file():
+        return
+    with open(config_path, encoding="utf-8") as f:
+        config = json.load(f)
+    if not isinstance(config, dict) or "monitor" not in config:
+        return
+
+    monitor = config.pop("monitor")
+    if not webhook_path.is_file() and monitor is not None:
+        if not isinstance(monitor, dict):
+            raise ValueError(f"monitor settings in {config_path} must be an object")
+        if profile:
+            save_webhook_config(monitor)
+        else:
+            _write_json(webhook_path, monitor)
+    _write_json(config_path, config)
+
+
 def load_config():
-    cfg = shared_config()
+    _migrate_legacy_monitor(CONFIG_PATH, SHARED_DIR / "webhook_config.json")
     p = profile_dir()
+    if p is not None:
+        _migrate_legacy_monitor(p / "config.json", p / "webhook_config.json", profile=True)
+
+    cfg = shared_config()
     if p is not None and (p / "config.json").is_file():
         with open(p / "config.json", encoding="utf-8") as f:
             cfg = _merge(cfg, json.load(f))
     webhook_path = SHARED_DIR / "webhook_config.json"
-    p = profile_dir()
     profile_webhook = p / "webhook_config.json" if p is not None else None
     if webhook_path.is_file() or (profile_webhook is not None and profile_webhook.is_file()):
         cfg["monitor"] = load_webhook_config()
@@ -442,17 +464,30 @@ def save_config(new):
     so later changes to the shared file still reach the profile. Returns the file written."""
     new = dict(new)
     monitor = new.pop("monitor", None)
-    if monitor is not None:
-        if not isinstance(monitor, dict):
-            raise ValueError("monitor settings must be an object")
-        save_webhook_config(monitor)
     p = profile_dir()
+    if p is None:
+        own = shared_config()
+        webhook_path = SHARED_DIR / "webhook_config.json"
+    else:
+        out = p / "config.json"
+        own = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
+        webhook_path = p / "webhook_config.json"
+
+    legacy_monitor = own.pop("monitor", None)
+    if monitor is not None and not isinstance(monitor, dict):
+        raise ValueError("monitor settings must be an object")
+    if legacy_monitor is not None and not isinstance(legacy_monitor, dict) and not webhook_path.is_file():
+        raise ValueError("legacy monitor settings must be an object")
+
+    if legacy_monitor is not None and not webhook_path.is_file():
+        save_webhook_config(legacy_monitor)
+    elif monitor is not None:
+        save_webhook_config(monitor)
+
     if p is None:
         _write_json(CONFIG_PATH, new)
         return CONFIG_PATH
     shared = shared_config()
-    out = p / "config.json"
-    own = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
     for path, value in _leaves(new):
         if _get(shared, path) == value:
             _drop(own, path)
