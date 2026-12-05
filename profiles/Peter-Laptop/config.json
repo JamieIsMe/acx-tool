@@ -4,6 +4,24 @@
     "home": {
       "pan_view_distance_px": 1000,
       "pan_view_duration_sec": 0.5
+    },
+    "cards": {
+      "priority": [
+        "Mend",
+        "Giant Slayer",
+        "Overload",
+        "Behind the Shield",
+        "Showdown",
+        "Second Wind"
+      ]
     }
+  },
+  "afk": {
+    "rate_value": 10.0,
+    "location_mode": "fixed",
+    "location": [
+      970,
+      949
+    ]
   }
 }
