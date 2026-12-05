@@ -70,6 +70,17 @@ def is_game_leave_event(line):
     )
 
 
+def is_game_disconnect_event(line):
+    return (
+        "[DFLog::NetworkClient]" in line
+        and re.search(
+            r"\bClient:Disconnect\b.*\bdisconnect reason\b",
+            line,
+            re.IGNORECASE,
+        )
+    )
+
+
 def is_game_teleport_event(line):
     return (
         any(tag in line for tag in (
@@ -202,6 +213,13 @@ class RobloxMonitor:
                     elif is_game_leave_event(line) and active_game and pending_exit is None:
                         pending_exit = now
                         teleport_pending = False
+                    elif (
+                        is_game_disconnect_event(line)
+                        and active_game
+                        and not teleport_pending
+                        and pending_exit is None
+                    ):
+                        pending_exit = now
                     elif is_game_teleport_event(line):
                         teleport_pending = True
 

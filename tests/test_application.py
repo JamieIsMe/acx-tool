@@ -2042,6 +2042,57 @@ class TestGameMonitor(unittest.TestCase):
         send.assert_called_once()
         logger.assert_any_call("Game monitor sent an interruption notification.", "good")
 
+    def test_monitor_reports_target_game_disconnect_before_popup_is_dismissed(self):
+        clock = [0.0]
+
+        class StopAfterChecks:
+            def __init__(self):
+                self.checks = 0
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, seconds):
+                clock[0] += seconds
+                self.checks += 1
+                if self.checks == 3:
+                    self.stopped = True
+                    return True
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stop_event = StopAfterChecks()
+            logger = mock.Mock()
+            service = RobloxMonitor(
+                {
+                    "roblox_game_id": "78266264678775",
+                    "discord_user_id": "12345",
+                    "discord_webhook": "https://discord.example/webhook",
+                },
+                log_callback=logger,
+                stop_event=stop_event,
+            )
+            with mock.patch("monitor.log_dir", return_value=Path(tmp)), \
+                    mock.patch("monitor.get_latest_log", return_value=Path(tmp) / "player.log"), \
+                    mock.patch("monitor.read_log", side_effect=[
+                        ("[FLog::GameJoinLoadTime] PlaceId: 78266264678775", 48),
+                        (
+                            "[DFLog::NetworkClient] Client:Disconnect setting replicator disconnect reason to 278",
+                            121,
+                        ),
+                        *[("", 121)] * 8,
+                    ]), \
+                    mock.patch("monitor.get_roblox_process", return_value=True), \
+                    mock.patch("monitor.CHECK_INTERVAL", 5), \
+                    mock.patch("monitor.CONFIRMATION_DELAY", 10), \
+                    mock.patch("monitor.send_discord") as send, \
+                    mock.patch("monitor.time.monotonic", side_effect=lambda: clock[0]):
+                service.run()
+
+        send.assert_called_once()
+        logger.assert_any_call("Game monitor sent an interruption notification.", "good")
+
     def test_monitor_ignores_old_target_session_already_left_at_startup(self):
         clock = [0.0]
 
@@ -2131,6 +2182,7 @@ class TestGameMonitor(unittest.TestCase):
                         ("[FLog::GameJoinLoadTime] PlaceId: 78266264678775", 48),
                         (
                             "[FLog::UgcExperienceController] teleporting\n"
+                            "[DFLog::NetworkClient] Client:Disconnect setting replicator disconnect reason to 278\n"
                             "[FLog::GameJoinLoadTime] PlaceId: 99999999999999 UniverseId: 88888888888888",
                             132,
                         ),
