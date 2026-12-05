@@ -1,6 +1,8 @@
 {
   "start_delay": 3,
+  "raid_pause_hotkey": "f5",
   "raid": {
+    "min_raid_duration_sec": 250,
     "home": {
       "pan_view_distance_px": 1000,
       "pan_view_duration_sec": 0.5
