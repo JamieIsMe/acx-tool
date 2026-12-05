@@ -23,13 +23,14 @@ from core import (ROOT, Context, active_profile, create_profile, list_profiles, 
                   profile_route_names, route_names, overridden_paths, save_config, save_dir, save_window_geometry,
                   set_profile, window_bounds, window_bounds_fits_screen, window_geometry,
                   window_geometry_fits_screen, window_geometry_for_restore, window_geometry_size,
-                  window_size_fits_screen, window_state)
+                  window_size_fits_screen, window_state, save_webhook_config)
 from modes import MODES
 from modes.afk import normalize_click_rate
 from modes.mob_farm import TARGETED, TIMED, click_points, farm_names, safe_name
 from cards_tab import CardsTab
 from onboarding import ImageGuide
 from overlay import ClickOverlay
+from monitor import RobloxMonitor
 
 NO_PROFILE = "Shared"  # profile dropdown entry for "no profile": shared files only
 DEFAULT_WINDOW_GEOMETRY = "600x600"
@@ -38,8 +39,9 @@ DEFAULT_WINDOW_GEOMETRY = "600x600"
 # Image file names are left to the Images tab; the rest is fine-tuning most people never need.
 COMMON_SETTINGS = {
     ("stop_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",), ("debug_images",),
+    ("monitor", "roblox_game_id"), ("monitor", "discord_user_id"), ("monitor", "discord_webhook"),
     ("afk", "extra_key"),
-    ("raid", "reuse_first_stage"), ("raid", "auto_attack", "key"),
+    ("raid", "reuse_first_stage"), ("raid", "min_raid_duration_sec"), ("raid", "auto_attack", "key"),
     ("mob_farm", "combat_timeout_sec"),
     ("raid", "home", "zoom_out_duration_sec"),
     ("raid", "home", "pan_view_distance_px"), ("raid", "home", "pan_view_duration_sec"),
@@ -49,6 +51,7 @@ HIDDEN_SETTINGS = {
     ("afk", "rate_unit"), ("afk", "rate_value"), ("afk", "location_mode"),
     ("afk", "location"), ("afk", "show_location"),
     ("raid", "cards", "priority"),  # edited in the Cards tab
+    ("monitor", "enabled"),
 }
 SETTINGS_SECTION_TITLES = {
     (): "General",
@@ -63,6 +66,7 @@ SETTINGS_SECTION_TITLES = {
     ("raid", "end"): "End",
     ("raid", "home"): "Homing",
     ("raid", "auto_attack"): "Auto Attack",
+    ("monitor",): "Game Monitor",
 }
 KEYBIND_SETTINGS = {
     ("stop_hotkey",), ("afk", "extra_key"), ("raid", "auto_attack", "key"),
@@ -96,6 +100,7 @@ C = {
     "accent": "#7c5cff",
     "accent_hi": "#9479ff",
     "green": "#3ddc84",
+    "green_hi": "#6be69c",
     "red": "#ff5c6c",
     "red_hi": "#ff7a87",
     "orange": "#ffb547",
@@ -229,11 +234,15 @@ class App:
         self.tab_modes = [mode for mode in self.modes if mode is not self.record_route_mode]
         self.current = self.tab_modes[0]
         self.raid_action = "play"
+        self.record_use_home = True
         self.option_values = {}  # remembered option per mode while the app is open
         self.action_values = {}  # remembered Play/Record choice per mode
         self.farm_type = TARGETED
         self.countdown_until = None
         self.overlay = ClickOverlay(root)
+        self.monitor_thread = None
+        self.monitor_stop_event = None
+        self.monitor_btn = None
         self.location_listener = None
         self.autoclicker_rate_var = None
         self.autoclicker_unit_var = None
@@ -283,6 +292,7 @@ class App:
         self.select_mode(self.current)
         hotkey = load_config().get("stop_hotkey", "f8")
         keyboard.GlobalHotKeys({f"<{hotkey}>": lambda: self.events.put("stop")}).start()
+        self._sync_monitor(load_config())
         self.root.after(100, self.tick)
         _restore_saved_window(root)
 
@@ -316,19 +326,29 @@ class App:
         # Profile: profiles/<name>/ holds one person's own config values, images, routes and farms.
         box = tk.Frame(h, bg=C["bg"])
         box.pack(side="right")
-        tk.Label(box, text="Profile", bg=C["bg"], fg=C["muted"], font=f(10, "bold")).pack(side="left", padx=(0, 8))
+        profile_group = tk.Frame(
+            box, bg=C["field"], highlightthickness=1, highlightbackground=C["border"], padx=6, pady=3
+        )
+        profile_group.pack(side="left")
+        tk.Label(profile_group, text="Profile", bg=C["field"], fg=C["muted"], font=f(10, "bold")).pack(
+            side="left", padx=(0, 6)
+        )
         self.profile_var = tk.StringVar(value=active_profile() or NO_PROFILE)
-        self.profile_box = ttk.Combobox(box, textvariable=self.profile_var, state="readonly", width=14,
+        self.profile_box = ttk.Combobox(profile_group, textvariable=self.profile_var, state="readonly", width=14,
                                         style="Dark.TCombobox", font=f(10), postcommand=self._list_profiles)
         self.profile_box.pack(side="left")
         self.profile_box.bind("<<ComboboxSelected>>", lambda e: self._pick_profile())
-        self.new_profile_btn = FlatButton(box, "+ New", self._new_profile, C["field"], C["border"], fg=C["text"],
-                                          size=10, padx=10, pady=5)
+        self.new_profile_btn = FlatButton(profile_group, "+ New", self._new_profile, C["field"], C["border"],
+                                          fg=C["text"], size=10, padx=10, pady=5)
         self.new_profile_btn.pack(side="left", padx=(6, 0))
+        self.monitor_btn = FlatButton(box, "Monitor: Off", self._toggle_monitor, C["field"], C["border"],
+                                      fg=C["text"], size=10, padx=10, pady=5)
+        self.monitor_btn.pack(side="left", padx=(6, 0))
         self.pin_btn = FlatButton(box, "📌", self._toggle_always_on_top, C["field"], C["border"], fg=C["text"],
                                   size=10, padx=8, pady=5)
         self.pin_btn.pack(side="left", padx=(6, 0))
         self._sync_always_on_top()
+        self._sync_monitor_button(load_config())
         self._list_profiles()
 
     def _update_pin_button(self, pinned):
@@ -352,7 +372,9 @@ class App:
         pinned = not bool(new.get("always_on_top", True))
         new["always_on_top"] = pinned
         try:
+            webhook = new.pop("monitor", None)
             out = save_config(new)
+            webhook_out = save_webhook_config(webhook) if webhook is not None else out
         except Exception as e:
             self.log(f"Couldn't save always-on-top: {e}", tag="bad")
             return
@@ -364,6 +386,69 @@ class App:
             return
         self._update_pin_button(pinned)
         self.log(f"Always on top {'on' if pinned else 'off'} (saved to {out.relative_to(ROOT).as_posix()})", tag="good")
+        if self.settings_open and self.page == "settings":
+            self._build_settings()
+
+    def _sync_monitor_button(self, config=None):
+        enabled = bool((config if config is not None else load_config()).get("monitor", {}).get("enabled", False))
+        if getattr(self, "monitor_btn", None) is None:
+            return
+        if enabled:
+            self.monitor_btn.set_colours(C["green"], C["green_hi"], "#101219")
+            self.monitor_btn.config(text="Monitor: On")
+        else:
+            self.monitor_btn.set_colours(C["field"], C["border"], C["muted"])
+            self.monitor_btn.config(text="Monitor: Off")
+
+    def _stop_monitor(self):
+        stop_event = getattr(self, "monitor_stop_event", None)
+        if stop_event is not None:
+            stop_event.set()
+        self.monitor_thread = None
+        self.monitor_stop_event = None
+
+    def _start_monitor(self, config=None):
+        if getattr(self, "monitor_thread", None) is not None and self.monitor_thread.is_alive():
+            return
+        config = config if config is not None else load_config()
+        settings = config.get("monitor", {})
+        if not settings.get("enabled", False):
+            return
+        self.monitor_stop_event = threading.Event()
+        monitor = RobloxMonitor(
+            settings,
+            log_callback=self.log,
+            stop_event=self.monitor_stop_event,
+        )
+        self.monitor_thread = threading.Thread(target=monitor.run, daemon=True, name="RobloxMonitor")
+        self.monitor_thread.start()
+
+    def _sync_monitor(self, config=None):
+        config = config if config is not None else load_config()
+        enabled = bool(config.get("monitor", {}).get("enabled", False))
+        self._sync_monitor_button(config)
+        if enabled:
+            self._stop_monitor()
+            self._start_monitor(config)
+        else:
+            self._stop_monitor()
+
+    def _toggle_monitor(self):
+        config = load_config()
+        monitor = config.setdefault("monitor", {})
+        enabled = not bool(monitor.get("enabled", False))
+        monitor["enabled"] = enabled
+        try:
+            out = save_webhook_config(monitor)
+        except Exception as exc:
+            self.log(f"Couldn't save game monitor setting: {exc}", tag="bad")
+            return
+        self._sync_monitor(config)
+        self.log(
+            f"Game monitor {'enabled' if enabled else 'disabled'} "
+            f"(saved to {out.relative_to(ROOT).as_posix()})",
+            tag="good" if enabled else None,
+        )
         if self.settings_open and self.page == "settings":
             self._build_settings()
 
@@ -520,6 +605,7 @@ class App:
 
     def _refresh_view(self):
         self._sync_always_on_top()
+        self._sync_monitor(load_config())
         if self.settings_open:
             self.open_page(self.page)
         else:
@@ -802,7 +888,9 @@ class App:
             self.settings_msg.config(text=msg, fg=C["orange"])
             return
         try:
+            webhook = new.pop("monitor", None)
             out = save_config(new)
+            webhook_out = save_webhook_config(webhook) if webhook is not None else out
         except Exception as e:
             self.log(f"Couldn't save settings: {e}", tag="bad")
             self.settings_msg.config(text=f"Couldn't save settings: {e}", fg=C["red"])
@@ -816,9 +904,12 @@ class App:
             self.log(msg, tag="bad")
             self._build_settings(msg, C["red"])
             return
-        msg = (f"✓ Saved to {out.relative_to(ROOT).as_posix()}. Always-on-top applied now; "
+        destinations = {out.relative_to(ROOT).as_posix()}
+        destinations.add(webhook_out.relative_to(ROOT).as_posix())
+        msg = (f"✓ Saved to {', '.join(sorted(destinations))}. Always-on-top applied now; "
                "other settings take effect on the next Start.")
         self.log(msg, tag="good")
+        self._sync_monitor(load_config())
         self._build_settings(msg, C["green"])  # refresh the ● marks
 
     def _on_wheel(self, e):
@@ -883,6 +974,19 @@ class App:
                 "<Button-1>", lambda e, menu=home_menu: self._show_raid_home_menu(e, menu)
             )
             self.raid_action_btns["home_menu"] = self.raid_home_menu_btn
+            if self.raid_action == "record":
+                home_row = tk.Frame(inner, bg=C["panel"])
+                home_row.pack(fill="x", pady=(10, 0))
+                tk.Label(home_row, text="Starting position", bg=C["panel"], fg=C["text"],
+                         font=f(10, "bold"), width=14, anchor="w").pack(side="left")
+                self.record_home_var = tk.BooleanVar(value=self.record_use_home)
+                tk.Checkbutton(
+                    home_row, text="Use and record a home position",
+                    variable=self.record_home_var,
+                    command=lambda: setattr(self, "record_use_home", bool(self.record_home_var.get())),
+                    bg=C["panel"], activebackground=C["panel"], fg=C["text"],
+                    selectcolor=C["field"], highlightthickness=0, bd=0,
+                ).pack(side="left")
         try:
             extra = ("" if mode.name == "Mob Farm" and self.farm_type == TIMED
                      else mode().info(load_config()))
@@ -1405,6 +1509,7 @@ class App:
             return
         self.ctx = Context(cfg, self.log, option)  # config is re-read every start
         self.ctx.action = action
+        self.ctx.record_use_home = self.record_use_home
         self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
         start_delay = self.ctx.config.get("start_delay", 5)
         self.completed_lbl.config(text="")
@@ -1555,6 +1660,7 @@ class App:
 
     def _on_close(self):
         self._stop_location_pick()
+        self._stop_monitor()
         try:
             state = "zoomed" if self.root.state() == "zoomed" else "normal"
             bounds = _current_window_bounds(self.root)

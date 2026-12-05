@@ -33,6 +33,16 @@ status shows a countdown). The activity log shows what it's doing: green for win
 warnings, red for errors.
 To stop: press **F8** or the Stop button.
 
+## Roblox game monitor
+
+The header **Monitor** button enables background monitoring independently of the automation modes.
+In **Settings**, set the Roblox Game ID (Place ID), Discord user ID, and Discord webhook URL.
+When enabled, ACX Tool watches the Roblox logs and sends a Discord mention if the target game session
+appears to end or Roblox disconnects. The monitor setting is profile-aware, so each profile can use its
+own Discord and game settings.
+Profiles store these values in `profiles/<name>/webhook_config.json`; the shared defaults live in
+`shared/webhook_config.json`.
+
 ## Modes
 | Mode | What it does |
 |---|---|
@@ -119,7 +129,8 @@ A raid is **Stage 1 → card → Stage 2 → card → Stage 3 → card → Boss*
 1. Open the **Record Route** tab and type the map name (e.g. `Marines` or `Curse City`) into **Map name**.
    It's saved under `profiles/<name>/routes/<name>/` with the route JSON and home-calibration files, then
    appears in the Raid tab's **Route** dropdown. Routes also fall back to `shared/routes/<name>/`.
-2. Join that raid. Raids spawn you at random spots, so routes start from a **home spot** you choose: open
+2. Choose **Use and record a home position** if the map can return to a reliable start position. Raids spawn
+   you at random spots, so routes with a home start from an open ground spot you choose: open
    ground in the square, with the castle street in view, that every spawn can walk to without going near
    water. Walk there, press **Start** and click back into Roblox. Keep your hands off the keyboard: the tool
    saves a picture of the view (`<name>_home.png`), takes a few short steps to learn how the view moves

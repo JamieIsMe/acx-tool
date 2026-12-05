@@ -48,9 +48,10 @@ from icon import IconMatcher  # noqa: E402
 from onboarding import guide_steps, next_attack_icon_path  # noqa: E402
 from modes.afk import AFKMode, click_interval_seconds, normalize_click_rate  # noqa: E402
 from modes import mob_farm  # noqa: E402
-from modes.raid import RaidMode, load_route  # noqa: E402
+from modes.raid import RaidMode, load_route, route_uses_home  # noqa: E402
 from modes.record_route import RecordRouteMode  # noqa: E402
 from modes import record_route  # noqa: E402
+from monitor import RobloxMonitor, is_target_game, send_discord  # noqa: E402
 
 
 class FakeCtx:
@@ -95,6 +96,35 @@ class FakeCtx:
 
 
 class TestRaidStageTransition(unittest.TestCase):
+    def test_route_without_home_skips_camera_and_homing(self):
+        raid = RaidMode()
+        raid.ensure_auto_attack = mock.Mock(return_value=True)
+        raid.raid_over = mock.Mock(return_value=False)
+        raid.fight_until_results = mock.Mock(return_value="DONE")
+        ctx = types.SimpleNamespace(stopped=False, log=mock.Mock())
+        settings = {"reuse_first_stage": False, "stages_per_raid": 3, "cards": {}, "fight": {}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            route = root / "Marines.json"
+            route.write_text(json.dumps({"map": "Marines", "use_home": False, "events": []}), encoding="utf-8")
+            with mock.patch("modes.raid.load_route", return_value=[]), \
+                    mock.patch("modes.raid.route_path", return_value=route), \
+                    mock.patch("modes.raid.Homing") as homing_class:
+                result = raid.play_raid(ctx, settings, {}, "Marines", {"route": "Marines"})
+
+        self.assertEqual(result, "DONE")
+        homing_class.return_value.prepare_view.assert_not_called()
+        homing_class.return_value.load.assert_not_called()
+        homing_class.return_value.go_home.assert_not_called()
+        ctx.log.assert_any_call("Route has no home: starting recorded moves directly without camera setup.")
+
+    def test_route_use_home_defaults_to_true_for_legacy_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            route = Path(directory) / "Marines.json"
+            route.write_text(json.dumps({"map": "Marines", "events": []}), encoding="utf-8")
+            with mock.patch("modes.raid.route_path", return_value=route):
+                self.assertTrue(route_uses_home("Marines"))
     def test_fight_hands_retry_to_end_sequence_on_first_check(self):
         raid = RaidMode()
         raid.hud = mock.Mock()
@@ -256,6 +286,108 @@ class TestRaidStageTransition(unittest.TestCase):
              if call.args[0].startswith("Average completed raid time:")],
             ["Average completed raid time: 0:45"],
         )
+
+    def test_completed_raid_waits_until_shared_minimum_before_retry(self):
+        raid = RaidMode()
+        raid.raids = 0
+        raid.failed_raids = 0
+        raid.boss_dead = True
+        raid.raid_started_at = 0.0
+        raid.hud = mock.Mock()
+        raid._green_retry = mock.Mock(side_effect=[None, (10, 10)])
+        raid._yellow_retry = mock.Mock(return_value=(20, 20))
+        raid._click_until = mock.Mock(return_value=True)
+        ctx = types.SimpleNamespace(
+            stopped=False, find=mock.Mock(return_value=None), log=mock.Mock(),
+            sleep=mock.Mock(return_value=True),
+        )
+
+        with mock.patch("modes.raid.time.monotonic", return_value=190.0):
+            result = raid.end_sequence(
+                ctx, {"min_raid_duration_sec": 240, "end": {"max_seconds": 10}}, {}
+            )
+
+        self.assertEqual(result, "WAIT")
+        ctx.sleep.assert_called_once_with(50.0, exact=True)
+        self.assertEqual(raid.raids, 1)
+        ctx.log.assert_any_call("Raid completed in 3:10")
+
+    def test_completed_raid_at_or_over_minimum_does_not_wait(self):
+        raid = RaidMode()
+        raid.raids = 0
+        raid.failed_raids = 0
+        raid.boss_dead = True
+        raid.raid_started_at = 0.0
+        raid.hud = mock.Mock()
+        raid._green_retry = mock.Mock(side_effect=[None, (10, 10)])
+        raid._yellow_retry = mock.Mock(return_value=(20, 20))
+        raid._click_until = mock.Mock(return_value=True)
+        ctx = types.SimpleNamespace(
+            stopped=False, find=mock.Mock(return_value=None), log=mock.Mock(),
+            sleep=mock.Mock(return_value=True),
+        )
+
+        with mock.patch("modes.raid.time.monotonic", return_value=240.0):
+            result = raid.end_sequence(
+                ctx, {"min_raid_duration_sec": 240, "end": {"max_seconds": 10}}, {}
+            )
+
+        self.assertEqual(result, "WAIT")
+        ctx.sleep.assert_not_called()
+        self.assertEqual(raid.raids, 1)
+
+    def test_failed_raid_does_not_wait_for_minimum_duration(self):
+        raid = RaidMode()
+        raid.raids = 0
+        raid.failed_raids = 0
+        raid.boss_dead = False
+        raid.raid_started_at = 0.0
+        raid.hud = mock.Mock()
+        raid._green_retry = mock.Mock(side_effect=[None, (10, 10)])
+        raid._yellow_retry = mock.Mock(return_value=(20, 20))
+        raid._click_until = mock.Mock(return_value=True)
+        ctx = types.SimpleNamespace(
+            stopped=False, find=mock.Mock(return_value=None), log=mock.Mock(),
+            sleep=mock.Mock(return_value=True),
+        )
+
+        with mock.patch("modes.raid.time.monotonic", return_value=190.0):
+            result = raid.end_sequence(
+                ctx, {"min_raid_duration_sec": 240, "end": {"max_seconds": 10}}, {}
+            )
+
+        self.assertEqual(result, "WAIT")
+        ctx.sleep.assert_not_called()
+        self.assertEqual(raid.failed_raids, 1)
+
+    def test_stopping_during_minimum_wait_prevents_retry_click(self):
+        raid = RaidMode()
+        raid.raids = 0
+        raid.failed_raids = 0
+        raid.boss_dead = True
+        raid.raid_started_at = 0.0
+        raid.hud = mock.Mock()
+        raid._green_retry = mock.Mock(return_value=None)
+        raid._yellow_retry = mock.Mock(return_value=(20, 20))
+        raid._click_until = mock.Mock(return_value=True)
+        ctx = types.SimpleNamespace(
+            stopped=False, find=mock.Mock(return_value=None), log=mock.Mock(),
+        )
+
+        def stop_during_wait(seconds, exact=False):
+            ctx.stopped = True
+            return False
+
+        ctx.sleep = mock.Mock(side_effect=stop_during_wait)
+        with mock.patch("modes.raid.time.monotonic", return_value=190.0):
+            result = raid.end_sequence(
+                ctx, {"min_raid_duration_sec": 240, "end": {"max_seconds": 10}}, {}
+            )
+
+        self.assertEqual(result, "RECOVER")
+        ctx.sleep.assert_called_once_with(50.0, exact=True)
+        raid._click_until.assert_not_called()
+        self.assertEqual(raid.raids, 0)
 
     def test_room_counter_check_skips_floor_one_and_boss(self):
         raid = RaidMode()
@@ -1120,6 +1252,10 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
         self.assertEqual(core.shared_config()["mob_farm"]["combat_timeout_sec"], 30)
         self.assertIn(("mob_farm", "combat_timeout_sec"), main.COMMON_SETTINGS)
 
+    def test_minimum_raid_duration_is_a_shared_default_and_visible_setting(self):
+        self.assertEqual(core.shared_config()["raid"]["min_raid_duration_sec"], 240)
+        self.assertIn(("raid", "min_raid_duration_sec"), main.COMMON_SETTINGS)
+
     def test_always_on_top_is_a_shared_default_and_common_setting(self):
         self.assertIs(core.shared_config()["always_on_top"], True)
         self.assertIn(("always_on_top",), main.COMMON_SETTINGS)
@@ -1349,6 +1485,210 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
         variable.get.return_value = "after"
         app._update_settings_save_button()
         app.settings_save_btn.set_enabled.assert_called_with(True)
+
+
+class TestGameMonitor(unittest.TestCase):
+    def test_shared_monitor_defaults_are_disabled_and_configured(self):
+        monitor = core.shared_webhook_config()
+        self.assertFalse(monitor["enabled"])
+        self.assertEqual(monitor["roblox_game_id"], "78266264678775")
+        self.assertIn(("monitor", "roblox_game_id"), main.COMMON_SETTINGS)
+        self.assertIn(("monitor", "discord_user_id"), main.COMMON_SETTINGS)
+        self.assertIn(("monitor", "discord_webhook"), main.COMMON_SETTINGS)
+
+    def test_target_game_match_requires_the_configured_place_id(self):
+        self.assertTrue(is_target_game("PlaceId: 78266264678775 - joined", "78266264678775"))
+        self.assertFalse(is_target_game("PlaceId: 123456", "78266264678775"))
+        self.assertFalse(is_target_game("PlaceId: 78266264678775", ""))
+
+    def test_profile_webhook_settings_override_shared_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_dir = root / "shared"
+            profile_dir = root / "profiles" / "active"
+            shared_dir.mkdir()
+            profile_dir.mkdir(parents=True)
+            (shared_dir / "config.json").write_text(json.dumps({}), encoding="utf-8")
+            (shared_dir / "webhook_config.json").write_text(json.dumps({
+                "enabled": False,
+                "roblox_game_id": "111",
+                "discord_user_id": "",
+                "discord_webhook": "",
+            }), encoding="utf-8")
+            (profile_dir / "webhook_config.json").write_text(json.dumps({
+                "enabled": True,
+                "roblox_game_id": "222",
+                "discord_user_id": "123",
+                "discord_webhook": "https://discord.example/profile",
+            }), encoding="utf-8")
+
+            with mock.patch.object(core, "SHARED_DIR", shared_dir), \
+                    mock.patch.object(core, "CONFIG_PATH", shared_dir / "config.json"), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_dir):
+                loaded = core.load_webhook_config()
+                core.save_webhook_config({
+                    "enabled": False,
+                    "roblox_game_id": "222",
+                    "discord_user_id": "123",
+                    "discord_webhook": "https://discord.example/profile",
+                })
+                own = json.loads((profile_dir / "webhook_config.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(loaded["enabled"])
+        self.assertEqual(loaded["roblox_game_id"], "222")
+        self.assertNotIn("enabled", own)
+
+    def test_discord_payload_mentions_the_configured_user(self):
+        response = mock.Mock(status=204)
+        response.__enter__ = mock.Mock(return_value=response)
+        response.__exit__ = mock.Mock(return_value=False)
+        with mock.patch("monitor.urllib.request.urlopen", return_value=response) as urlopen:
+            status = send_discord("https://discord.example/webhook", "12345", "Session interrupted")
+
+        self.assertEqual(status, 204)
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertIn("<@12345>", payload["content"])
+        self.assertEqual(payload["allowed_mentions"]["users"], ["12345"])
+
+    def test_monitor_reports_target_game_exit_while_roblox_process_stays_open(self):
+        clock = [0.0]
+
+        class StopAfterChecks:
+            def __init__(self):
+                self.checks = 0
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, seconds):
+                clock[0] += seconds
+                self.checks += 1
+                if self.checks == 3:
+                    self.stopped = True
+                    return True
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stop_event = StopAfterChecks()
+            logger = mock.Mock()
+            service = RobloxMonitor(
+                {
+                    "roblox_game_id": "78266264678775",
+                    "discord_user_id": "12345",
+                    "discord_webhook": "https://discord.example/webhook",
+                },
+                log_callback=logger,
+                stop_event=stop_event,
+            )
+            with mock.patch("monitor.log_dir", return_value=Path(tmp)), \
+                    mock.patch("monitor.get_latest_log", return_value=Path(tmp) / "player.log"), \
+                    mock.patch("monitor.read_log", side_effect=[
+                        ("[FLog::GameJoinLoadTime] PlaceId: 78266264678775", 48),
+                        ("[FLog::UgcExperienceController] leaving experience", 52),
+                        *[("", 52)] * 8,
+                    ]), \
+                    mock.patch("monitor.get_roblox_process", return_value=True), \
+                    mock.patch("monitor.CHECK_INTERVAL", 5), \
+                    mock.patch("monitor.CONFIRMATION_DELAY", 10), \
+                    mock.patch("monitor.send_discord") as send, \
+                    mock.patch("monitor.time.monotonic", side_effect=lambda: clock[0]):
+                service.run()
+
+        send.assert_called_once()
+        logger.assert_any_call("Game monitor sent an interruption notification.", "good")
+
+    def test_monitor_ignores_old_target_session_already_left_at_startup(self):
+        clock = [0.0]
+
+        class StopAfterChecks:
+            def __init__(self):
+                self.checks = 0
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, seconds):
+                clock[0] += seconds
+                self.checks += 1
+                if self.checks == 8:
+                    self.stopped = True
+                    return True
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stop_event = StopAfterChecks()
+            logger = mock.Mock()
+            service = RobloxMonitor(
+                {
+                    "roblox_game_id": "78266264678775",
+                    "discord_user_id": "12345",
+                    "discord_webhook": "https://discord.example/webhook",
+                },
+                log_callback=logger,
+                stop_event=stop_event,
+            )
+            old_session = (
+                "[FLog::GameJoinLoadTime] PlaceId: 78266264678775\n"
+                "[FLog::UgcExperienceController] leaving experience"
+            )
+            with mock.patch("monitor.log_dir", return_value=Path(tmp)), \
+                    mock.patch("monitor.get_latest_log", return_value=Path(tmp) / "player.log"), \
+                    mock.patch("monitor.read_log", side_effect=[
+                        (old_session, len(old_session)), *[("", len(old_session))] * 8,
+                    ]), \
+                    mock.patch("monitor.get_roblox_process", return_value=True), \
+                    mock.patch("monitor.CHECK_INTERVAL", 5), \
+                    mock.patch("monitor.CONFIRMATION_DELAY", 10), \
+                    mock.patch("monitor.send_discord") as send, \
+                    mock.patch("monitor.time.monotonic", side_effect=lambda: clock[0]):
+                service.run()
+
+        send.assert_not_called()
+        self.assertNotIn(
+            mock.call("Game monitor detected Anime Champions X.", "good"),
+            logger.call_args_list,
+        )
+
+    def test_monitor_toggle_saves_enabled_and_updates_button(self):
+        app = main.App.__new__(main.App)
+        app.root = mock.Mock()
+        app.monitor_btn = mock.Mock()
+        app.settings_open = False
+        app.page = None
+        app.monitor_thread = None
+        app.monitor_stop_event = None
+        app.log = mock.Mock()
+        app._build_settings = mock.Mock()
+
+        with mock.patch.object(main, "load_config", return_value={
+            "monitor": {
+                "enabled": False,
+                "roblox_game_id": "78266264678775",
+                "discord_user_id": "12345",
+                "discord_webhook": "https://discord.example/webhook",
+            }
+        }), mock.patch.object(
+            main, "save_webhook_config", return_value=main.ROOT / "shared" / "webhook_config.json"
+        ) as save, mock.patch.object(app, "_sync_monitor") as sync:
+            app._toggle_monitor()
+
+        self.assertTrue(save.call_args[0][0]["enabled"])
+        sync.assert_called_once()
+
+    def test_monitor_button_uses_green_hover_only_when_enabled(self):
+        app = main.App.__new__(main.App)
+        app.monitor_btn = mock.Mock()
+
+        app._sync_monitor_button({"monitor": {"enabled": True}})
+        app._sync_monitor_button({"monitor": {"enabled": False}})
+
+        self.assertEqual(app.monitor_btn.set_colours.call_args_list, [
+            mock.call(main.C["green"], main.C["green_hi"], "#101219"),
+            mock.call(main.C["field"], main.C["border"], main.C["muted"]),
+        ])
 
 
 class TestMobFarmDefaults(unittest.TestCase):
@@ -1747,6 +2087,50 @@ class TestRaidHomeActions(unittest.TestCase):
             mock.call.prepare_view(),
             mock.call.capture("Marines"),
         ])
+
+    def test_record_route_without_home_skips_camera_and_capture(self):
+        class FakeListener:
+            def __init__(self, on_press, on_release):
+                self.on_press = on_press
+                self.on_release = on_release
+
+            def start(self):
+                movement = types.SimpleNamespace(char="w")
+                self.on_press(movement)
+                self.on_release(movement)
+                for _ in range(3):
+                    self.on_press(record_route.keyboard.Key.f7)
+                    self.on_press(record_route.keyboard.Key.f6)
+                self.on_press(record_route.keyboard.Key.f6)
+
+            def stop(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ctx = types.SimpleNamespace(
+                option="Marines",
+                record_use_home=False,
+                config={"raid": {
+                    "cards": {"confirm_image": None, "title_image": None},
+                    "images": {}, "home": {}, "stages_per_raid": 3, "reuse_first_stage": True,
+                }},
+                stopped=False, log=mock.Mock(), sleep=mock.Mock(return_value=True),
+            )
+            with mock.patch("modes.record_route.Homing") as homing_class, \
+                    mock.patch("modes.record_route.HUD") as hud_class, \
+                    mock.patch("modes.record_route.keyboard.Listener", FakeListener), \
+                    mock.patch("modes.record_route.save_dir", return_value=root), \
+                    mock.patch.object(record_route.RaidMode, "ensure_auto_attack", return_value=True):
+                hud_class.return_value.setup.return_value = True
+                RecordRouteMode().run(ctx)
+
+            route = json.loads((root / "Marines" / "Marines.json").read_text(encoding="utf-8"))
+
+        self.assertFalse(route["use_home"])
+        homing_class.return_value.prepare_view.assert_not_called()
+        homing_class.return_value.capture.assert_not_called()
+        homing_class.return_value.go_home.assert_not_called()
 
     def test_boss_stage_f6_saves_recorded_route_without_homing(self):
         class FakeListener:
@@ -3203,6 +3587,24 @@ class TestCardPriority(unittest.TestCase):
         x, y = ctx.click.call_args[0][:2]
         self.assertEqual((x, y), (250, 210))
 
+    def test_delete_card_removes_name_variants_and_full_picture(self):
+        import cards
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_cards = root / "shared" / "cards"
+            profile_cards = root / "profiles" / "P" / "cards"
+            for directory in (shared_cards, profile_cards):
+                (directory / "full").mkdir(parents=True)
+                (directory / "Second Wind.png").write_bytes(b"name")
+                (directory / "Second Wind (2).png").write_bytes(b"variant")
+                (directory / "full" / "Second Wind.png").write_bytes(b"full")
+
+            with mock.patch.object(cards, "LIBRARY_DIR", shared_cards), \
+                    mock.patch.object(cards, "profile_dir", return_value=root / "profiles" / "P"):
+                removed = cards.delete_card("Second Wind")
+                self.assertEqual(removed, 6)
+                self.assertEqual(cards.known_names(), [])
+
     def test_unknown_cards_are_saved_once_and_can_be_named(self):
         import cards
         with tempfile.TemporaryDirectory() as tmp:
@@ -3229,20 +3631,3 @@ class TestCardPriority(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-    def test_delete_card_removes_name_variants_and_full_picture(self):
-        import cards
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            shared_cards = root / "shared" / "cards"
-            profile_cards = root / "profiles" / "P" / "cards"
-            for directory in (shared_cards, profile_cards):
-                (directory / "full").mkdir(parents=True)
-                (directory / "Second Wind.png").write_bytes(b"name")
-                (directory / "Second Wind (2).png").write_bytes(b"variant")
-                (directory / "full" / "Second Wind.png").write_bytes(b"full")
-
-            with mock.patch.object(cards, "LIBRARY_DIR", shared_cards), \
-                    mock.patch.object(cards, "profile_dir", return_value=root / "profiles" / "P"):
-                removed = cards.delete_card("Second Wind")
-                self.assertEqual(removed, 6)
-                self.assertEqual(cards.known_names(), [])

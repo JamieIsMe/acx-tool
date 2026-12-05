@@ -1,252 +1,213 @@
-
+import json
 import os
 import re
-import json
+import subprocess
+import threading
 import time
-import glob
-import urllib.request
 import urllib.error
-from pathlib import Path
+import urllib.request
 from datetime import datetime
+from pathlib import Path
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-CONFIG_FILE = Path(__file__).parent / "profiles" / "Peter-Laptop" / "webhook_config.json"
-
-def load_config():
-    try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            config = json.load(f)
-
-        required = [
-            "discord_webhook",
-            "roblox_game_id",
-            "discord_user_id"
-        ]
-
-        for key in required:
-            if not config.get(key):
-                raise ValueError(f"Missing configuration value: {key}")
-
-        return config
-
-    except FileNotFoundError:
-        raise SystemExit("ERROR: config.json not found!")
-
-    except json.JSONDecodeError as e:
-        raise SystemExit(f"ERROR: Invalid config.json: {e}")
-
-config = load_config()
-
-DISCORD_WEBHOOK = config["discord_webhook"].strip()
-PLACE_ID = str(config["roblox_game_id"]).strip()
-DISCORD_USER_ID = str(config["discord_user_id"]).strip()
 
 CHECK_INTERVAL = 5
 CONFIRMATION_DELAY = 15
-STARTUP_GRACE_PERIOD = 30
-
-LOG_DIR = Path(os.environ["LOCALAPPDATA"]) / "Roblox" / "logs"
-
-# ============================================================
-# DISCORD NOTIFICATIONS
-# ============================================================
+ROBLOX_PROCESS = "RobloxPlayerBeta.exe"
 
 
-
-def send_discord(message):
-    payload = json.dumps({
-        "content": f"<@{DISCORD_USER_ID}>\n{message}",
-        "username": "Roblox AFK Monitor",
-        "allowed_mentions": {
-            "users": [DISCORD_USER_ID]
-        }
-    }).encode("utf-8")
-
-    request = urllib.request.Request(
-        DISCORD_WEBHOOK,
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "RobloxAFKMonitor/1.0"
-        },
-        method="POST"
-    )
-
-    try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            print("Discord notification sent:", response.status)
-
-    except urllib.error.HTTPError as e:
-        print("Discord HTTP error:", e.code)
-        print("Response:", e.read().decode("utf-8", errors="replace"))
-
-    except Exception as e:
-        print("Discord notification failed:", e)
+def log_dir():
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        return None
+    return Path(local_app_data) / "Roblox" / "logs"
 
 
-
-
-# ============================================================
-# ROBLOX LOG MONITORING
-# ============================================================
-
-def get_latest_log():
-    logs = glob.glob(str(LOG_DIR / "*.log"))
-
+def get_latest_log(directory=None):
+    directory = directory or log_dir()
+    if directory is None or not directory.is_dir():
+        return None
+    logs = list(directory.glob("*.log"))
     if not logs:
         return None
-
-    return max(logs, key=os.path.getmtime)
+    return max(logs, key=lambda path: path.stat().st_mtime)
 
 
 def read_log(log_path, position):
     try:
-        with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
-            f.seek(position)
-            content = f.read()
-            return content, f.tell()
+        with open(log_path, "r", encoding="utf-8", errors="ignore") as handle:
+            handle.seek(position)
+            content = handle.read()
+            return content, handle.tell()
     except (OSError, ValueError):
         return "", position
 
 
-def is_target_game(text):
-    # Roblox logs commonly include the place ID in joining messages.
-    patterns = [
-        rf"(?i)place[^\n]*{PLACE_ID}",
-        rf"(?i){PLACE_ID}[^\n]*place",
-        rf"(?i)placeId[^\n]*{PLACE_ID}",
-        rf"(?i)universeid[^\n]*{PLACE_ID}"
-    ]
+def is_target_game(text, place_id):
+    place_id = str(place_id or "").strip()
+    if not place_id:
+        return False
+    escaped = re.escape(place_id)
+    patterns = (
+        rf"(?i)place[^\n]*{escaped}",
+        rf"(?i){escaped}[^\n]*place",
+        rf"(?i)placeId[^\n]*{escaped}",
+        rf"(?i)universeid[^\n]*{escaped}",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
 
-    return any(re.search(p, text) for p in patterns)
+
+def is_game_join_event(line):
+    return "[FLog::GameJoinLoadTime]" in line
+
+
+def is_game_leave_event(line):
+    return (
+        any(tag in line for tag in (
+            "[FLog::SingleSurfaceApp]",
+            "[FLog::UgcExperienceController]",
+        ))
+        and re.search(r"\bleav\w*\b|\bleft\b", line, re.IGNORECASE)
+    )
+
+
+def current_target_game_state(text, place_id):
+    active_game = False
+    for line in text.splitlines():
+        if is_game_join_event(line):
+            active_game = is_target_game(line, place_id)
+        elif is_game_leave_event(line):
+            active_game = False
+    return active_game
 
 
 def get_roblox_process():
-    # Windows tasklist command; no additional libraries needed.
-    import subprocess
-
     try:
         result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq RobloxPlayerBeta.exe"],
+            ["tasklist", "/FI", f"IMAGENAME eq {ROBLOX_PROCESS}"],
             capture_output=True,
             text=True,
-            creationflags=0x08000000
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        return "RobloxPlayerBeta.exe" in result.stdout
-    except Exception:
+        return ROBLOX_PROCESS.lower() in result.stdout.lower()
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
-# ============================================================
-# MAIN MONITOR
-# ============================================================
+def send_discord(webhook_url, discord_user_id, message):
+    webhook_url = str(webhook_url or "").strip()
+    discord_user_id = str(discord_user_id or "").strip()
+    if not webhook_url or not discord_user_id:
+        raise ValueError("Discord webhook URL and user ID are required")
+    payload = json.dumps({
+        "content": f"<@{discord_user_id}>\n{message}",
+        "username": "Roblox AFK Monitor",
+        "allowed_mentions": {"users": [discord_user_id]},
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        webhook_url,
+        data=payload,
+        headers={"Content-Type": "application/json", "User-Agent": "RobloxAFKMonitor/1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.status
 
-def main():
-    print("=" * 55)
-    print("       ROBLOX AFK MONITOR")
-    print("       Anime Champions X")
-    print("=" * 55)
 
-    print("Target Place ID:", PLACE_ID)
-    print("Log directory:", LOG_DIR)
-    print("Check interval:", CHECK_INTERVAL, "seconds")
-    print()
+class RobloxMonitor:
+    def __init__(self, settings, log_callback=None, stop_event=None):
+        self.settings = settings or {}
+        self.log_callback = log_callback
+        self.stop_event = stop_event or threading.Event()
 
-    if not LOG_DIR.exists():
-        print("ERROR: Roblox log directory not found.")
-        return
+    def log(self, message, tag=None):
+        if self.log_callback:
+            self.log_callback(message, tag)
 
-    active_game = False
-    notification_sent = False
-    last_seen_target = None
-    last_log = None
-    log_position = 0
-    pending_exit = None
-    startup_time = time.time()
+    def run(self):
+        place_id = str(self.settings.get("roblox_game_id", "")).strip()
+        webhook_url = str(self.settings.get("discord_webhook", "")).strip()
+        discord_user_id = str(self.settings.get("discord_user_id", "")).strip()
+        if not place_id:
+            self.log("Game monitor stopped: enter a Roblox Game ID in Settings.", "bad")
+            return
+        if not webhook_url or not discord_user_id:
+            self.log("Game monitor stopped: enter both Discord settings in Settings.", "bad")
+            return
 
-    print("Waiting for Roblox activity...")
+        directory = log_dir()
+        if directory is None or not directory.is_dir():
+            self.log("Game monitor stopped: Roblox log directory was not found.", "bad")
+            return
 
-    while True:
-        try:
-            current_log = get_latest_log()
-            roblox_running = get_roblox_process()
+        active_game = False
+        notification_sent = False
+        last_log = get_latest_log(directory)
+        log_position = 0
+        pending_exit = None
+        self.log(f"Game monitor on: watching for Roblox Game ID {place_id}.", "good")
 
-            if current_log != last_log:
-                last_log = current_log
-                log_position = 0
+        if last_log is not None:
+            startup_text, log_position = read_log(last_log, 0)
+            active_game = (
+                get_roblox_process()
+                and current_target_game_state(startup_text, place_id)
+            )
+            if active_game:
+                self.log("Game monitor detected Anime Champions X.", "good")
 
-            new_text = ""
+        while not self.stop_event.is_set():
+            try:
+                current_log = get_latest_log(directory)
+                roblox_running = get_roblox_process()
 
-            if current_log:
-                new_text, log_position = read_log(
-                    current_log, log_position
-                )
+                if current_log != last_log:
+                    last_log = current_log
+                    log_position = 0
 
-            now = time.time()
+                new_text = ""
+                if current_log:
+                    new_text, log_position = read_log(current_log, log_position)
 
-            if new_text and is_target_game(new_text):
-                last_seen_target = now
-                active_game = True
-                pending_exit = None
+                now = time.monotonic()
+                for line in new_text.splitlines():
+                    if is_game_join_event(line):
+                        if is_target_game(line, place_id):
+                            if not active_game:
+                                notification_sent = False
+                                self.log("Game monitor detected Anime Champions X.", "good")
+                            active_game = True
+                            pending_exit = None
+                        elif active_game and pending_exit is None:
+                            pending_exit = now
+                    elif is_game_leave_event(line) and active_game and pending_exit is None:
+                        pending_exit = now
 
-                if not notification_sent:
-                    print("Detected Anime Champions X!")
-
-            # Detect Roblox process closing
-            if active_game and not roblox_running:
-                if pending_exit is None:
-                    pending_exit = now
-
-            # If no evidence of the target game for a while,
-            # begin checking whether the session has ended.
-            elif active_game and last_seen_target is not None:
-                if now - last_seen_target > CONFIRMATION_DELAY:
+                if active_game and not roblox_running:
                     if pending_exit is None:
                         pending_exit = now
 
-            # Confirm the exit after the grace period.
-            if pending_exit is not None:
-                if now - pending_exit >= CONFIRMATION_DELAY:
+                if pending_exit is not None and now - pending_exit >= CONFIRMATION_DELAY:
                     if not notification_sent:
-                        timestamp = datetime.now().strftime(
-                            "%d/%m/%Y %H:%M:%S"
-                        )
-
-                        send_discord(
+                        timestamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+                        message = (
                             "⚠️ **Roblox AFK session interrupted!**\n"
                             "**Game:** Anime Champions X\n"
-                            "**Place ID:** " + PLACE_ID + "\n"
-                            "**Time:** " + timestamp + "\n"
-                            "Your account may have been kicked, "
-                            "disconnected, or left the game."
+                            f"**Place ID:** {place_id}\n"
+                            f"**Time:** {timestamp}\n"
+                            "Your account may have been kicked, disconnected, or left the game."
                         )
-
+                        try:
+                            send_discord(webhook_url, discord_user_id, message)
+                            self.log("Game monitor sent an interruption notification.", "good")
+                        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                            self.log(f"Game monitor couldn't send Discord notification: {exc}", "bad")
                         notification_sent = True
-
                     active_game = False
                     pending_exit = None
-                    last_seen_target = None
+            except Exception as exc:
+                self.log(f"Game monitor error: {type(exc).__name__}: {exc}", "bad")
 
-            # Reset when a new session is detected.
-            if not active_game and new_text and is_target_game(new_text):
-                active_game = True
-                notification_sent = False
-                last_seen_target = now
-                pending_exit = None
+            if self.stop_event.wait(CHECK_INTERVAL):
+                break
 
-            time.sleep(CHECK_INTERVAL)
-
-        except KeyboardInterrupt:
-            print("\nMonitor stopped.")
-            break
-
-        except Exception as e:
-            print("Monitor error:", e)
-            time.sleep(CHECK_INTERVAL)
-
-
-if __name__ == "__main__":
-    main()
+        self.log("Game monitor stopped.")

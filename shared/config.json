@@ -116,6 +116,7 @@
     },
     "stage_timeout_sec": 30,
     "raid_timeout_sec": 900,
+    "min_raid_duration_sec": 240,
     "auto_attack": {
       "off_image": "auto_off.png",
       "on_image": "auto_on.png",

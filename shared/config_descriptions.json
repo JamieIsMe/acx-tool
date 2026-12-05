@@ -6,6 +6,12 @@
   "start_delay": "Seconds to wait after Start is pressed before automation begins.",
   "always_on_top": "Keep the ACX-Tool window above other windows.",
   "debug_images": "Save diagnostic images during automation to help investigate recognition problems.",
+  "monitor": {
+    "enabled": "Enable or disable background monitoring for Roblox session interruptions.",
+    "roblox_game_id": "Roblox Game ID (Place ID) that the monitor watches in the Roblox logs.",
+    "discord_user_id": "Discord user ID to mention when a target Roblox session ends unexpectedly.",
+    "discord_webhook": "Discord webhook URL that receives target-game interruption notifications."
+  },
   "afk": {
     "rate_unit": "Unit used to interpret the auto-clicker rate: clicks per second or seconds between clicks.",
     "rate_value": "Auto-clicker speed, interpreted according to the selected rate unit.",
@@ -101,6 +107,7 @@
     },
     "stage_timeout_sec": "Maximum time to wait for a new raid stage to load.",
     "raid_timeout_sec": "Maximum time to fight the boss before the raid is treated as timed out.",
+    "min_raid_duration_sec": "Minimum duration of a completed raid before Retry is clicked, in seconds.",
     "auto_attack": {
       "off_image": "Image template for the auto-attack button when it is off.",
       "on_image": "Image template for the auto-attack button when it is on.",

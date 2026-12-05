@@ -66,6 +66,7 @@ class RecordRouteMode(Mode):
         next_stage_img = raid_cfg["cards"].get("confirm_image")
         card_title_img = raid_cfg["cards"].get("title_image")
         reuse_first_stage = raid_cfg.get("reuse_first_stage", True)
+        use_home = getattr(ctx, "record_use_home", True)
         homing = Homing(ctx, raid_cfg.get("home"))
         stages_per_raid = raid_cfg.get("stages_per_raid", 3)
         hud = HUD(ctx)
@@ -77,13 +78,17 @@ class RecordRouteMode(Mode):
         raid._auto_checked = 0.0
         raid._auto_last = "unchecked"
         raid._auto_box = None
-        ctx.log("Preparing top-down camera view for homing.")
-        if not raid.ensure_auto_attack(ctx, raid_cfg, enabled=False):
-            ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
-            return
-        if not homing.prepare_view():
-            if not ctx.stopped and not raid.ensure_auto_attack(ctx, raid_cfg):
-                ctx.log("Cannot confirm auto-attack is on after camera setup failed.")
+        if use_home:
+            ctx.log("Preparing top-down camera view for homing.")
+            if not raid.ensure_auto_attack(ctx, raid_cfg, enabled=False):
+                ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
+                return
+            if not homing.prepare_view():
+                if not ctx.stopped and not raid.ensure_auto_attack(ctx, raid_cfg):
+                    ctx.log("Cannot confirm auto-attack is on after camera setup failed.")
+                return
+        elif not raid.ensure_auto_attack(ctx, raid_cfg):
+            ctx.log("Cannot confirm auto-attack is on; route recording stopped.")
             return
 
         def now_t():
@@ -107,6 +112,12 @@ class RecordRouteMode(Mode):
             st["cooldown"] = time.time() + 15  # the button can linger briefly; don't mark twice
 
         def prepare_and_home(stage_number):
+            if not use_home:
+                ctx.log(f"No home mode: continuing directly to Stage {stage_number}.")
+                if not raid.ensure_auto_attack(ctx, raid_cfg):
+                    ctx.log("Cannot confirm auto-attack is on after stage transition.")
+                    return False
+                return True
             ctx.log(f"Preparing camera and homing for Stage {stage_number}.")
             if not raid.ensure_auto_attack(ctx, raid_cfg, enabled=False):
                 ctx.log("Cannot confirm auto-attack is off; skipping homing.")
@@ -199,28 +210,34 @@ class RecordRouteMode(Mode):
                 held.discard(k)
                 events.append([round(now_t(), 3), "up", k])
 
-        ctx.log(f"Recording route for '{map_name}'. Hands off the keyboard: saving this spot as home "
-                "and taking a few short steps to calibrate...")
-        if not homing.capture(map_name):
-            ctx.log("Not recording. Move to a spot with more of the street in view and press Start again.")
-            if not ctx.stopped and not raid.ensure_auto_attack(ctx, raid_cfg):
-                ctx.log("Cannot confirm auto-attack is on after home capture failed.")
-            return
-        ctx.log("Calibrated; walking back to home")
-        homing.go_home()
-        if ctx.stopped:
-            return
-        if not raid.ensure_auto_attack(ctx, raid_cfg):
-            ctx.log("Cannot confirm auto-attack is on after homing; route recording stopped.")
-            return
-        if reuse_first_stage:
-            ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Record Stage 1 with F6 "
-                    "checkpoints; Stages 2 and 3 will replay automatically. Once the boss stage is confirmed, "
-                    "record your movement and press F6 once to save the route.")
+        if use_home:
+            ctx.log(f"Recording route for '{map_name}'. Hands off the keyboard: saving this spot as home "
+                    "and taking a few short steps to calibrate...")
+            if not homing.capture(map_name):
+                ctx.log("Not recording. Move to a spot with more of the street in view and press Start again.")
+                if not ctx.stopped and not raid.ensure_auto_attack(ctx, raid_cfg):
+                    ctx.log("Cannot confirm auto-attack is on after home capture failed.")
+                return
+            ctx.log("Calibrated; walking back to home")
+            homing.go_home()
+            if ctx.stopped:
+                return
+            if not raid.ensure_auto_attack(ctx, raid_cfg):
+                ctx.log("Cannot confirm auto-attack is on after homing; route recording stopped.")
+                return
+            if reuse_first_stage:
+                ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Record Stage 1 with F6 "
+                        "checkpoints; Stages 2 and 3 will replay automatically. Once the boss stage is confirmed, "
+                        "record your movement and press F6 once to save the route.")
+            else:
+                ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Record every stage; "
+                        "F6 at each checkpoint. Once the boss stage is confirmed, record your movement and press "
+                        "F6 once to save the route.")
         else:
-            ctx.log(f"Home saved ({home_paths(map_name, saving=True)[0].name}). Go! Record every stage; "
-                    "F6 at each checkpoint. Once the boss stage is confirmed, record your movement and press "
-                    "F6 once to save the route.")
+            ctx.log(f"Recording route for '{map_name}' without a home position. "
+                    "Go! Record Stage 1 normally; the route will start directly from each spawn.")
+            if reuse_first_stage:
+                ctx.log("Stages 2 and 3 will replay Stage 1 automatically without homing.")
         if not hud_ok:
             ctx.log("WARNING: HUD not found, so stage loads can't be detected for homing.")
 
@@ -302,7 +319,12 @@ class RecordRouteMode(Mode):
         route_dir.mkdir(parents=True, exist_ok=True)
         out = route_dir / f"{map_name}.json"
         with open(out, "w", encoding="utf-8") as f:
-            json.dump({"map": map_name, "recorded": time.strftime("%Y-%m-%d %H:%M"), "events": events}, f, indent=1)
+            json.dump({
+                "map": map_name,
+                "recorded": time.strftime("%Y-%m-%d %H:%M"),
+                "use_home": use_home,
+                "events": events,
+            }, f, indent=1)
         stops = sum(e[1] == "fight" for e in events)
         stages = sum(e[1] == "stage" for e in events)
         ctx.log(f"Saved {out.name}: {len(events)} events, {stops} fight stops, {stages} stage changes.")

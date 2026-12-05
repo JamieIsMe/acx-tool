@@ -273,12 +273,61 @@ def shared_config():
         return json.load(f)
 
 
+def shared_webhook_config():
+    try:
+        with open(SHARED_DIR / "webhook_config.json", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def load_webhook_config():
+    """Load shared webhook settings, overridden by the active profile."""
+    cfg = shared_webhook_config()
+    p = profile_dir()
+    if p is not None:
+        path = p / "webhook_config.json"
+        if path.is_file():
+            with open(path, encoding="utf-8") as f:
+                own = json.load(f)
+            if isinstance(own, dict):
+                cfg = _merge(cfg, own)
+    return cfg
+
+
+def save_webhook_config(new):
+    """Save monitor webhook settings in shared or the active profile."""
+    path = SHARED_DIR / "webhook_config.json"
+    p = profile_dir()
+    if p is None:
+        _write_json(path, new)
+        return path
+    shared = shared_webhook_config()
+    out = p / "webhook_config.json"
+    own = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
+    own = own if isinstance(own, dict) else {}
+    for path, value in _leaves(new):
+        if _get(shared, path) == value:
+            _drop(own, path)
+        else:
+            _set(own, path, value)
+    p.mkdir(parents=True, exist_ok=True)
+    _write_json(out, own)
+    return out
+
+
 def load_config():
     cfg = shared_config()
     p = profile_dir()
     if p is not None and (p / "config.json").is_file():
         with open(p / "config.json", encoding="utf-8") as f:
             cfg = _merge(cfg, json.load(f))
+    webhook_path = SHARED_DIR / "webhook_config.json"
+    p = profile_dir()
+    profile_webhook = p / "webhook_config.json" if p is not None else None
+    if webhook_path.is_file() or (profile_webhook is not None and profile_webhook.is_file()):
+        cfg["monitor"] = load_webhook_config()
     return cfg
 
 
@@ -349,12 +398,18 @@ def save_config(new):
 def overridden_paths():
     """Setting paths (tuples of keys) the active profile changes."""
     p = profile_dir()
-    if p is None or not (p / "config.json").is_file():
-        return set()
-    with open(p / "config.json", encoding="utf-8") as f:
-        own = json.load(f)
-    shared = shared_config()
-    return {path for path, value in _leaves(own) if _get(shared, path) != value}
+    out = set()
+    if p is not None and (p / "config.json").is_file():
+        with open(p / "config.json", encoding="utf-8") as f:
+            own = json.load(f)
+        shared = shared_config()
+        out.update({path for path, value in _leaves(own) if _get(shared, path) != value})
+    if p is not None and (p / "webhook_config.json").is_file():
+        with open(p / "webhook_config.json", encoding="utf-8") as f:
+            own = json.load(f)
+        shared = shared_webhook_config()
+        out.update({("monitor",) + path for path, value in _leaves(own) if _get(shared, path) != value})
+    return out
 
 
 class Context:

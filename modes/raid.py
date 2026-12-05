@@ -71,6 +71,13 @@ def load_route(file, reuse_first_stage=False, stages=3):
     return out + boss
 
 
+def route_uses_home(file):
+    """Whether a route explicitly enables homing. Existing routes default to using a home."""
+    with open(route_path(file), encoding="utf-8") as f:
+        data = json.load(f)
+    return data.get("use_home", True) if isinstance(data, dict) else True
+
+
 def search_pattern(step_sec, n):
     """Expanding square: up, right, down down, left left, up up up, ..."""
     dirs = ["w", "d", "s", "a"]
@@ -173,12 +180,12 @@ class RaidMode(Mode):
     def _start_raid_timer(self):
         self.raid_started_at = time.monotonic()
 
-    def _finish_raid_timer(self, ctx, completed):
+    def _finish_raid_timer(self, ctx, completed, elapsed=None):
         started_at = getattr(self, "raid_started_at", None)
         if started_at is None:
             return
 
-        elapsed = max(0.0, time.monotonic() - started_at)
+        elapsed = max(0.0, time.monotonic() - started_at) if elapsed is None else max(0.0, elapsed)
         self.raid_started_at = None
         if completed:
             self.completed_raid_seconds = getattr(self, "completed_raid_seconds", 0.0) + elapsed
@@ -274,24 +281,31 @@ class RaidMode(Mode):
         cards = s["cards"]
         homing = Homing(ctx, s.get("home"))
         home_name = Path(m["route"]).stem
-        ctx.log("Preparing camera view before homing")
-        if not self.ensure_auto_attack(ctx, s, enabled=False):
-            ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
-            return "AUTO_ATTACK_ERROR"
-        if not homing.prepare_view():
-            if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
+        use_home = route_uses_home(m["route"])
+        has_home = False
+        if use_home:
+            ctx.log("Preparing camera view before homing")
+            if not self.ensure_auto_attack(ctx, s, enabled=False):
+                ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
                 return "AUTO_ATTACK_ERROR"
-            return None
-        has_home = homing.load(home_name)
-        if not has_home:
-            ctx.log("This route has no home spot, so starting from where you spawned. "
-                    "Re-record it so random spawns work.")
+            if not homing.prepare_view():
+                if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
+                    return "AUTO_ATTACK_ERROR"
+                return None
+            has_home = homing.load(home_name)
+            if not has_home:
+                ctx.log("This route has no home spot, so starting from where you spawned.")
+            else:
+                ctx.log("Walking home")
+                homing.go_home()
+            if not self.ensure_auto_attack(ctx, s):
+                ctx.log("Cannot confirm auto-attack is on after homing; stopping the raid.")
+                return "AUTO_ATTACK_ERROR"
         else:
-            ctx.log("Walking home")
-            homing.go_home()
-        if not self.ensure_auto_attack(ctx, s):
-            ctx.log("Cannot confirm auto-attack is on after homing; stopping the raid.")
-            return "AUTO_ATTACK_ERROR"
+            ctx.log("Route has no home: starting recorded moves directly without camera setup.")
+            if not self.ensure_auto_attack(ctx, s):
+                ctx.log("Cannot confirm auto-attack is on; stopping the raid.")
+                return "AUTO_ATTACK_ERROR"
         for idx, (kind, data) in enumerate(segments):
             if ctx.stopped:
                 return None
@@ -320,19 +334,23 @@ class RaidMode(Mode):
                 floor_number = 1
                 if entering_boss:
                     continue
-                ctx.log("Preparing camera view for the new stage")
-                if not self.ensure_auto_attack(ctx, s, enabled=False):
-                    ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
-                    return "AUTO_ATTACK_ERROR"
-                if not homing.prepare_view():
-                    if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
+                if use_home:
+                    ctx.log("Preparing camera view for the new stage")
+                    if not self.ensure_auto_attack(ctx, s, enabled=False):
+                        ctx.log("Cannot confirm auto-attack is off; stopping before homing.")
                         return "AUTO_ATTACK_ERROR"
-                    return None
-                if has_home:
-                    ctx.log("Walking home")
-                    homing.go_home()
-                if not self.ensure_auto_attack(ctx, s):
-                    ctx.log("Cannot confirm auto-attack is on after homing; stopping the raid.")
+                    if not homing.prepare_view():
+                        if not ctx.stopped and not self.ensure_auto_attack(ctx, s):
+                            return "AUTO_ATTACK_ERROR"
+                        return None
+                    if has_home:
+                        ctx.log("Walking home")
+                        homing.go_home()
+                    if not self.ensure_auto_attack(ctx, s):
+                        ctx.log("Cannot confirm auto-attack is on after homing; stopping the raid.")
+                        return "AUTO_ATTACK_ERROR"
+                elif not self.ensure_auto_attack(ctx, s):
+                    ctx.log("Cannot confirm auto-attack is on after stage transition.")
                     return "AUTO_ATTACK_ERROR"
             else:
                 stop_no += 1
@@ -891,14 +909,36 @@ class RaidMode(Mode):
         e = s["end"]
         ctx.log("Raid ended: handling Results/Retry")
         won = getattr(self, "boss_dead", False)
+        started_at = getattr(self, "raid_started_at", None)
+        completed_duration = None
         self.in_boss_stage = self.boss_seen = self.boss_dead = False  # fresh for the next raid
         self.boss_room_reached = self.route_completed = False
         self.in_boss_fight = False
         self.hud.enemies_region = None
         start = time.time()
+        retry_wait_done = False
+
+        def wait_before_retry():
+            nonlocal completed_duration, retry_wait_done
+            if retry_wait_done:
+                return True
+            retry_wait_done = True
+            if not won or started_at is None:
+                return True
+            completed_duration = max(0.0, time.monotonic() - started_at)
+            minimum = max(0.0, float(s.get("min_raid_duration_sec", 240)))
+            remaining = minimum - completed_duration
+            if remaining <= 0:
+                return True
+            ctx.log(
+                f"Raid completed in {self._format_duration(completed_duration)}; "
+                f"waiting {self._format_duration(remaining)} before Retry "
+                f"(minimum {self._format_duration(minimum)})."
+            )
+            return ctx.sleep(remaining, exact=True)
 
         def confirmed_retry():
-            self._finish_raid_timer(ctx, completed=won)
+            self._finish_raid_timer(ctx, completed=won, elapsed=completed_duration)
             if won:
                 self.raids += 1
                 outcome = "completed raid"
@@ -915,19 +955,23 @@ class RaidMode(Mode):
             # 3. Green Retry (confirmation) -> raid restarts
             pt = self._green_retry(ctx, img)
             if pt:
+                if not wait_before_retry():
+                    break
                 if self._click_until(ctx, pt, lambda: not self._green_retry(ctx, img), "green Retry"):
                     return confirmed_retry()
                 continue
             # 2. Yellow Retry in the Results menu
             pt = self._yellow_retry(ctx, img)
             if pt:
+                if not wait_before_retry():
+                    break
                 if self._click_until(ctx, pt, lambda: self._green_retry(ctx, img), "yellow Retry"):
                     ctx.log("Clicked Retry")
                 continue
             # Use grayscale templates if a UI tint or overlay defeats the hue check.
             if self._retry_title_visible(ctx, img):
                 pt = self._retry_template_point(ctx, img.get("retry_confirm"))
-                if pt and self._click_until(
+                if pt and wait_before_retry() and self._click_until(
                     ctx, pt, lambda: self._retry_template_point(ctx, img.get("retry_confirm")) is None,
                     "green Retry",
                 ):
@@ -935,6 +979,8 @@ class RaidMode(Mode):
                 continue
             pt = self._retry_template_point(ctx, img.get("retry"))
             if pt:
+                if not wait_before_retry():
+                    break
                 if self._click_until(
                     ctx, pt,
                     lambda: (
