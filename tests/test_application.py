@@ -1795,6 +1795,43 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
 
         self.assertEqual(saved, {"start_delay": 8})
 
+    def test_saving_merged_config_keeps_monitor_settings_in_webhook_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_dir = root / "shared"
+            profile_root = root / "profiles" / "active"
+            shared_dir.mkdir()
+            profile_root.mkdir(parents=True)
+            config_path = shared_dir / "config.json"
+            webhook_path = shared_dir / "webhook_config.json"
+            config_path.write_text(json.dumps({"start_delay": 5}), encoding="utf-8")
+            webhook_path.write_text(json.dumps({
+                "enabled": False,
+                "roblox_game_id": "111",
+                "discord_user_id": "",
+                "discord_webhook": "",
+            }), encoding="utf-8")
+
+            monitor = {
+                "enabled": True,
+                "roblox_game_id": "222",
+                "discord_user_id": "123",
+                "discord_webhook": "https://discord.example/profile",
+            }
+            with mock.patch.object(core, "SHARED_DIR", shared_dir), \
+                    mock.patch.object(core, "CONFIG_PATH", config_path), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_root):
+                core.save_config({"start_delay": 8, "monitor": monitor})
+                saved_config = json.loads((profile_root / "config.json").read_text(encoding="utf-8"))
+                saved_webhook = json.loads(
+                    (profile_root / "webhook_config.json").read_text(encoding="utf-8")
+                )
+                loaded = core.load_config()
+
+        self.assertNotIn("monitor", saved_config)
+        self.assertEqual(saved_webhook["discord_webhook"], monitor["discord_webhook"])
+        self.assertEqual(loaded["monitor"], monitor)
+
     def test_settings_save_button_enables_only_after_a_change(self):
         app = main.App.__new__(main.App)
         variable = mock.Mock(get=mock.Mock(return_value="before"))

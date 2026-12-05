@@ -440,6 +440,12 @@ def save_config(new):
     """Save an edited copy of the whole (merged) config. With no profile it becomes the shared config.json.
     With a profile, only the values that differ from the shared config.json go in the profile's config.json,
     so later changes to the shared file still reach the profile. Returns the file written."""
+    new = dict(new)
+    monitor = new.pop("monitor", None)
+    if monitor is not None:
+        if not isinstance(monitor, dict):
+            raise ValueError("monitor settings must be an object")
+        save_webhook_config(monitor)
     p = profile_dir()
     if p is None:
         _write_json(CONFIG_PATH, new)
