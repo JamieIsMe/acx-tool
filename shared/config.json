@@ -3,6 +3,7 @@
   "human_jitter": 0.25,
   "log_file": "helper_log.txt",
   "stop_hotkey": "f8",
+  "raid_pause_hotkey": "f5",
   "start_delay": 5,
   "always_on_top": true,
   "debug_images": false,
@@ -116,7 +117,7 @@
     },
     "stage_timeout_sec": 30,
     "raid_timeout_sec": 900,
-    "min_raid_duration_sec": 240,
+    "min_raid_duration_sec": 250,
     "auto_attack": {
       "off_image": "auto_off.png",
       "on_image": "auto_on.png",

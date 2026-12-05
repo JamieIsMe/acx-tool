@@ -9,7 +9,7 @@ Test: after a countdown, reads the card screen that's showing and says which car
 """
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import simpledialog, ttk
 from tkinter import messagebox
 
 from PIL import Image, ImageTk
@@ -223,6 +223,8 @@ class CardsTab:
                                                                                                   anchor="n")
         side = tk.Frame(body, bg=C["panel"])
         side.pack(side="left", anchor="n")
+        self.Button(side, "Rename card", lambda: self.rename_card(name), C["field"], C["border"], fg=C["text"],
+                    size=10, padx=12, pady=4).pack(anchor="w", pady=(0, 6))
         self.Button(side, "Delete card", lambda: self.delete_card(name), C["red"], C["red_hi"],
                     size=10, padx=12, pady=4).pack(anchor="w", pady=(0, 6))
         if ranked:
@@ -271,6 +273,71 @@ class CardsTab:
         self.render()
         self.ranked_box.selection_set(len(names) - 1)
         self.ranked_box.see(len(names) - 1)
+
+    def rename_card(self, name):
+        requested = simpledialog.askstring(
+            "Rename card",
+            "New card name:",
+            initialvalue=name,
+            parent=self.root,
+        )
+        if requested is None:
+            return
+        requested = cards.clean_name(requested)
+        if requested == name:
+            return
+
+        cfg = load_config()
+        card_settings = cfg.setdefault("raid", {}).setdefault("cards", {})
+        priority = card_settings.get("priority", [])
+        if (requested and requested.casefold() != name.casefold()
+                and isinstance(priority, list)
+                and any(isinstance(item, str) and item.casefold() == requested.casefold() for item in priority)):
+            messagebox.showerror(
+                "Rename card",
+                f"'{requested}' is already in the card priority list.",
+                parent=self.root,
+            )
+            return
+
+        try:
+            renamed = cards.rename_card(name, requested)
+        except (ValueError, OSError) as error:
+            messagebox.showerror("Rename card", str(error), parent=self.root)
+            return
+
+        renamed_priority = [
+            renamed if isinstance(item, str) and item.casefold() == name.casefold() else item
+            for item in priority
+        ] if isinstance(priority, list) else priority
+        if renamed_priority != priority:
+            card_settings["priority"] = renamed_priority
+            try:
+                out = save_config(cfg)
+            except (OSError, ValueError) as error:
+                try:
+                    cards.rename_card(renamed, name)
+                except (ValueError, OSError) as rollback_error:
+                    messagebox.showerror(
+                        "Rename card",
+                        f"Could not save the updated priority ({error}), and the card files could not be "
+                        f"restored ({rollback_error}).",
+                        parent=self.root,
+                    )
+                else:
+                    messagebox.showerror(
+                        "Rename card",
+                        f"Could not save the updated priority; the card rename was rolled back. {error}",
+                        parent=self.root,
+                    )
+                return
+            self.app.log(
+                f"Renamed card '{name}' to '{renamed}'; priority saved to {out.parent.name}/{out.name}",
+                tag="good",
+            )
+        else:
+            self.app.log(f"Renamed card '{name}' to '{renamed}'.", tag="good")
+        self.render(f"✓ Renamed '{name}' to '{renamed}'.", self.C["green"])
 
     def delete_card(self, name):
         if not messagebox.askyesno(

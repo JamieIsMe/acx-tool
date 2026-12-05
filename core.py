@@ -419,6 +419,9 @@ class Context:
         self.config = config
         self.option = option.strip()  # text from the app's "Option" box (e.g. a map name)
         self.stop_event = threading.Event()
+        self._pause_lock = threading.Lock()
+        self._pause_state = "idle"
+        self._pause_resume = threading.Event()
         self._log_cb = log_callback
         self.jitter_amount = config.get("human_jitter", 0.25)
 
@@ -429,6 +432,38 @@ class Context:
 
     def stop(self):
         self.stop_event.set()
+
+    @property
+    def pause_state(self):
+        with self._pause_lock:
+            return self._pause_state
+
+    def toggle_pause(self):
+        with self._pause_lock:
+            if self._pause_state == "paused":
+                self._pause_resume.set()
+                return "resume"
+            if self._pause_state == "pending":
+                self._pause_state = "idle"
+                return "cancelled"
+            self._pause_state = "pending"
+            return "queued"
+
+    def pause_at_safe_point(self, point):
+        with self._pause_lock:
+            if self._pause_state != "pending":
+                return not self.stopped
+            self._pause_state = "paused"
+            self._pause_resume.clear()
+        self.log(f"Raid paused before {point}; press the pause hotkey again to resume.")
+        while not self.stopped and not self._pause_resume.wait(0.1):
+            pass
+        with self._pause_lock:
+            self._pause_state = "idle"
+        if self.stopped:
+            return False
+        self.log(f"Raid resumed before {point}.")
+        return True
 
     def log(self, msg):
         line = f"{time.strftime('%H:%M:%S')}  {msg}"
@@ -831,7 +866,7 @@ class Homing:
         target_x = screen_width // 2
         target_y = min(max(0, round(screen_height * 0.35)), max(0, screen_height - 1))
         mouse.position = (target_x, target_y)
-        if not self.ctx.sleep(0.03, exact=True):
+        if not self.ctx.sleep(0.5, exact=True):
             return False
 
         input_pause = inp.PAUSE

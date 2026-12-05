@@ -38,7 +38,8 @@ DEFAULT_WINDOW_GEOMETRY = "600x600"
 # Settings shown by default; "Show all" displays every config value.
 # Image file names are left to the Images tab; the rest is fine-tuning most people never need.
 COMMON_SETTINGS = {
-    ("stop_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",), ("debug_images",),
+    ("stop_hotkey",), ("raid_pause_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",),
+    ("debug_images",),
     ("monitor", "roblox_game_id"), ("monitor", "discord_user_id"), ("monitor", "discord_webhook"),
     ("afk", "extra_key"),
     ("raid", "reuse_first_stage"), ("raid", "min_raid_duration_sec"), ("raid", "auto_attack", "key"),
@@ -69,7 +70,7 @@ SETTINGS_SECTION_TITLES = {
     ("monitor",): "Game Monitor",
 }
 KEYBIND_SETTINGS = {
-    ("stop_hotkey",), ("afk", "extra_key"), ("raid", "auto_attack", "key"),
+    ("stop_hotkey",), ("raid_pause_hotkey",), ("afk", "extra_key"), ("raid", "auto_attack", "key"),
 }
 KEYSYM_ALIASES = {
     "return": "enter", "kp_enter": "enter", "escape": "esc",
@@ -264,6 +265,8 @@ class App:
         self.page = None  # "settings" | "images" | "cards" while settings_open
         self.settings_canvas = None
         self.settings_fields = []
+        self.settings_items = []
+        self.settings_search_text = ""
         self.key_capture_widget = None
         self.key_capture_var = None
         self.settings_save_btn = None
@@ -290,9 +293,16 @@ class App:
         root.bind_all("<MouseWheel>", self._on_wheel, add="+")
 
         self.select_mode(self.current)
-        hotkey = load_config().get("stop_hotkey", "f8")
-        keyboard.GlobalHotKeys({f"<{hotkey}>": lambda: self.events.put("stop")}).start()
-        self._sync_monitor(load_config())
+        config = load_config()
+        hotkey = str(config.get("stop_hotkey", "f8")).strip().lower() or "f8"
+        pause_hotkey = str(config.get("raid_pause_hotkey", "f9")).strip().lower()
+        hotkeys = {f"<{hotkey}>": lambda: self.events.put("stop")}
+        if pause_hotkey and pause_hotkey != hotkey:
+            hotkeys[f"<{pause_hotkey}>"] = self._request_raid_pause
+        elif pause_hotkey:
+            self.log("Raid pause hotkey matches the stop hotkey; pause shortcut is disabled.", tag="warn")
+        keyboard.GlobalHotKeys(hotkeys).start()
+        self._sync_monitor(config)
         self.root.after(100, self.tick)
         _restore_saved_window(root)
 
@@ -564,8 +574,12 @@ class App:
             self.controls_row.pack_forget()
 
     def _footer(self):
-        hotkey = load_config().get("stop_hotkey", "f8").upper()
-        tk.Label(self.root, text=f"Press {hotkey} to stop at any time",
+        config = load_config()
+        hotkey = str(config.get("stop_hotkey", "f8")).strip().upper() or "F8"
+        pause_hotkey = str(config.get("raid_pause_hotkey", "f9")).strip().upper()
+        pause_text = (f"{pause_hotkey} to queue/resume raid pause at Next Stage or Retry"
+                      if pause_hotkey and pause_hotkey != hotkey else "raid pause shortcut disabled")
+        tk.Label(self.root, text=f"Press {hotkey} to stop at any time; {pause_text}",
                  bg=C["bg"], fg=C["faint"], font=f(9)).pack(pady=(0, 10))
 
     # ---- tabs & option panel ----------------------------------------------------------
@@ -683,6 +697,17 @@ class App:
                                      wraplength=520, justify="left", anchor="w")
         self.settings_msg.pack(fill="x", pady=(2, 6))
 
+        search_row = tk.Frame(inner, bg=C["panel"])
+        search_row.pack(fill="x", pady=(0, 6))
+        tk.Label(search_row, text="Search", bg=C["panel"], fg=C["muted"], font=f(9)).pack(side="left")
+        self.settings_search_var = tk.StringVar(value=self.settings_search_text)
+        search_entry = tk.Entry(
+            search_row, textvariable=self.settings_search_var, bg=C["field"], fg=C["text"],
+            insertbackground=C["text"], relief="flat", font=f(10), highlightthickness=1,
+            highlightbackground=C["border"], highlightcolor=C["accent"],
+        )
+        search_entry.pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=3)
+
         area = tk.Frame(inner, bg=C["panel"])
         area.pack(fill="x")
         canvas = tk.Canvas(area, bg=C["panel"], highlightthickness=0, height=238)
@@ -697,11 +722,14 @@ class App:
         self.settings_canvas = canvas
 
         self.settings_fields = []
+        self.settings_items = []
         cfg, over = load_config(), overridden_paths()
         self._settings_section(body, cfg, (), over)
         self.settings_saved_state = self._settings_form_state()
         for _, _, var, _ in self.settings_fields:
             var.trace_add("write", self._settings_changed)
+        self.settings_search_var.trace_add("write", self._filter_settings)
+        self._filter_settings()
         self._update_settings_save_button()
 
     def _settings_form_state(self):
@@ -723,8 +751,13 @@ class App:
                  ))]
         if plain:
             title = SETTINGS_SECTION_TITLES.get(path, " › ".join(path))
-            tk.Label(parent, text=title, bg=C["panel"], fg=C["accent_hi"], font=f(10, "bold"),
-                     anchor="w").pack(fill="x", pady=(10 if self.settings_fields else 0, 2))
+            heading = tk.Label(parent, text=title, bg=C["panel"], fg=C["accent_hi"], font=f(10, "bold"),
+                               anchor="w")
+            heading.pack(fill="x", pady=(10 if self.settings_fields else 0, 2))
+            if not hasattr(self, "settings_items"):
+                self.settings_items = []
+            self.settings_items.append((path, heading, True, {"fill": "x",
+                                                              "pady": (10 if self.settings_fields else 0, 2)}))
             for k, v in plain:
                 self._settings_row(parent, path + (k,), v, path + (k,) in over)
         for k, v in d.items():
@@ -734,6 +767,9 @@ class App:
     def _settings_row(self, parent, path, value, changed):
         row = tk.Frame(parent, bg=C["panel"])
         row.pack(fill="x", pady=2, padx=(0, 6))
+        if not hasattr(self, "settings_items"):
+            self.settings_items = []
+        self.settings_items.append((tuple(path), row, False, {"fill": "x", "pady": 2, "padx": (0, 6)}))
         label = tk.Label(row, text=("● " if changed else "") + path[-1], bg=C["panel"],
                          fg=C["accent_hi"] if changed else C["text"], font=f(10), width=24, anchor="w")
         label.pack(side="left")
@@ -769,6 +805,35 @@ class App:
                               highlightcolor=C["accent"])
             widget.pack(side="left", fill="x", expand=True, ipady=3)
         self.settings_fields.append((path, value, var, widget))
+
+    def _settings_search_matches(self, path, query):
+        searchable = [" ".join(path), *path, self._setting_description(path)]
+        for depth in range(1, len(path) + 1):
+            section_path = path[:depth]
+            title = SETTINGS_SECTION_TITLES.get(section_path)
+            if title:
+                searchable.append(title)
+        return query.casefold() in " ".join(searchable).casefold()
+
+    def _filter_settings(self, *_):
+        query = self.settings_search_var.get().strip()
+        self.settings_search_text = query
+        matching_paths = {
+            path for path, _, is_section, _ in self.settings_items
+            if not is_section and self._settings_search_matches(path, query)
+        }
+        for _, widget, _, _ in self.settings_items:
+            widget.pack_forget()
+        for path, widget, is_section, options in self.settings_items:
+            visible = (
+                any(setting_path[:len(path)] == path for setting_path in matching_paths)
+                if is_section else path in matching_paths
+            )
+            if visible:
+                widget.pack(**options)
+        canvas = getattr(self, "settings_canvas", None)
+        if canvas is not None:
+            canvas.yview_moveto(0)
 
     def _setting_description(self, path):
         description = getattr(self, "setting_descriptions", {})
@@ -1539,6 +1604,13 @@ class App:
             self.ctx.stop()
             self._set_status("Stopping…", C["orange"])
 
+    def _request_raid_pause(self):
+        ctx = self.ctx
+        if (ctx is None or not self.running() or self.current is not self.raid_mode
+                or self.raid_action != "play" or ctx.stopped):
+            return
+        self.events.put(("raid_pause", ctx, ctx.toggle_pause()))
+
     def finished(self):
         self.worker = None
         self.countdown_until = None
@@ -1642,6 +1714,14 @@ class App:
             event = self.events.get()
             if event == "stop":
                 self.stop()
+            elif isinstance(event, tuple) and event[0] == "raid_pause":
+                _, ctx, result = event
+                message = {
+                    "queued": "Raid pause queued; it will pause before Next Stage or Retry.",
+                    "cancelled": "Queued raid pause cancelled.",
+                    "resume": "Raid resume requested.",
+                }[result]
+                ctx.log(message)
             elif isinstance(event, tuple) and event[0] == "autoclicker_location":
                 self._set_autoclicker_location(*event[1])
         while not self.logq.empty():
@@ -1651,6 +1731,10 @@ class App:
                 self.finished()
             elif self.ctx.stopped:
                 self._set_status("Stopping…", C["orange"])
+            elif getattr(self.ctx, "pause_state", "idle") == "paused":
+                self._set_status("Raid paused (pause hotkey to resume)", C["orange"])
+            elif getattr(self.ctx, "pause_state", "idle") == "pending":
+                self._set_status("Raid pause queued", C["orange"])
             elif self.countdown_until:
                 left = max(0, int(self.countdown_until - time.time() + 0.99))
                 self._set_status(f"Starting in {left}s…", C["orange"])

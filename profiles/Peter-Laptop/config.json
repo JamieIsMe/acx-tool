@@ -8,17 +8,20 @@
     "cards": {
       "priority": [
         "Mend",
-        "Giant Slayer",
         "Overload",
+        "Finisher",
+        "Giant Slayer",
+        "Elemental Fury",
+        "Hold the Line",
         "Behind the Shield",
         "Showdown",
+        "Triage",
+        "Quickcast",
         "Second Wind"
       ]
     }
   },
   "afk": {
-    "rate_value": 10.0,
-    "location_mode": "fixed",
     "location": [
       970,
       949

@@ -70,13 +70,31 @@ def is_game_leave_event(line):
     )
 
 
+def is_game_teleport_event(line):
+    return (
+        any(tag in line for tag in (
+            "[FLog::UgcExperienceController]",
+            "[FLog::SessionTransitionFSM]",
+        ))
+        and re.search(r"\bteleport\w*\b", line, re.IGNORECASE)
+    )
+
+
 def current_target_game_state(text, place_id):
     active_game = False
+    teleport_pending = False
     for line in text.splitlines():
         if is_game_join_event(line):
-            active_game = is_target_game(line, place_id)
+            if is_target_game(line, place_id):
+                active_game = True
+            elif active_game and not teleport_pending:
+                active_game = False
+            teleport_pending = False
         elif is_game_leave_event(line):
             active_game = False
+            teleport_pending = False
+        elif is_game_teleport_event(line):
+            teleport_pending = True
     return active_game
 
 
@@ -144,6 +162,7 @@ class RobloxMonitor:
         last_log = get_latest_log(directory)
         log_position = 0
         pending_exit = None
+        teleport_pending = False
         self.log(f"Game monitor on: watching for Roblox Game ID {place_id}.", "good")
 
         if last_log is not None:
@@ -177,10 +196,14 @@ class RobloxMonitor:
                                 self.log("Game monitor detected Anime Champions X.", "good")
                             active_game = True
                             pending_exit = None
-                        elif active_game and pending_exit is None:
+                        elif active_game and not teleport_pending and pending_exit is None:
                             pending_exit = now
+                        teleport_pending = False
                     elif is_game_leave_event(line) and active_game and pending_exit is None:
                         pending_exit = now
+                        teleport_pending = False
+                    elif is_game_teleport_event(line):
+                        teleport_pending = True
 
                 if active_game and not roblox_running:
                     if pending_exit is None:

@@ -540,11 +540,18 @@ class RaidMode(Mode):
         return "OK"
 
     def press_next_stage(self, ctx, c):
+        if not self._pause_at_safe_point(ctx, "Next Stage"):
+            return False
         ctx.log("Clicking Next Stage")
         if ctx.click_until_gone(c["confirm_image"], tries=6, wait=2.5):
             ctx.log("Next Stage clicked")
             return True
         return False
+
+    @staticmethod
+    def _pause_at_safe_point(ctx, point):
+        pause = getattr(ctx, "pause_at_safe_point", None)
+        return pause(point) if pause else not ctx.stopped
 
     def pick_card(self, ctx, s):
         """If the 'Choose a card' menu is open, pick a card and press Next Stage.
@@ -779,10 +786,7 @@ class RaidMode(Mode):
                     result = "END"
                     break
                 if self.raid_results_visible(ctx, raid_s["images"]):
-                    if boss_fight and (
-                        boss_counter_waiting
-                        or (now - start > f["min_seconds"] and hud.enemies_zero(hud.enemies_img()))
-                    ):
+                    if boss_fight and hud.enemies_zero(hud.enemies_img()):
                         self.boss_dead = True
                         ctx.log(f"Enemies counter is 0 with Raid end screen: boss defeated ({now - start:.0f}s)")
                     else:
@@ -904,6 +908,11 @@ class RaidMode(Mode):
             ctx.log(f"Click on {label} didn't register; retrying (method {(i + 1) % 2})")
         return False
 
+    def _click_retry(self, ctx, pt, done, label):
+        if not self._pause_at_safe_point(ctx, "Retry"):
+            return False
+        return self._click_until(ctx, pt, done, label)
+
     def end_sequence(self, ctx, s, img):
         """Handle Retry screens; count a win only when the boss was confirmed defeated."""
         e = s["end"]
@@ -957,7 +966,7 @@ class RaidMode(Mode):
             if pt:
                 if not wait_before_retry():
                     break
-                if self._click_until(ctx, pt, lambda: not self._green_retry(ctx, img), "green Retry"):
+                if self._click_retry(ctx, pt, lambda: not self._green_retry(ctx, img), "green Retry"):
                     return confirmed_retry()
                 continue
             # 2. Yellow Retry in the Results menu
@@ -965,13 +974,13 @@ class RaidMode(Mode):
             if pt:
                 if not wait_before_retry():
                     break
-                if self._click_until(ctx, pt, lambda: self._green_retry(ctx, img), "yellow Retry"):
+                if self._click_retry(ctx, pt, lambda: self._green_retry(ctx, img), "yellow Retry"):
                     ctx.log("Clicked Retry")
                 continue
             # Use grayscale templates if a UI tint or overlay defeats the hue check.
             if self._retry_title_visible(ctx, img):
                 pt = self._retry_template_point(ctx, img.get("retry_confirm"))
-                if pt and wait_before_retry() and self._click_until(
+                if pt and wait_before_retry() and self._click_retry(
                     ctx, pt, lambda: self._retry_template_point(ctx, img.get("retry_confirm")) is None,
                     "green Retry",
                 ):
@@ -981,7 +990,7 @@ class RaidMode(Mode):
             if pt:
                 if not wait_before_retry():
                     break
-                if self._click_until(
+                if self._click_retry(
                     ctx, pt,
                     lambda: (
                         self._retry_title_visible(ctx, img)

@@ -4,6 +4,7 @@ import json
 import queue
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -93,6 +94,89 @@ class FakeCtx:
         if point is None:
             return None
         return point[0], point[1], 1, 1
+
+
+class TestRaidPause(unittest.TestCase):
+    def test_hotkey_requests_pause_only_for_running_raid_playback(self):
+        app = main.App.__new__(main.App)
+        app.ctx = mock.Mock(stopped=False)
+        app.ctx.toggle_pause.return_value = "queued"
+        app.worker = object()
+        app.raid_mode = object()
+        app.current = app.raid_mode
+        app.raid_action = "play"
+        app.events = queue.Queue()
+
+        app._request_raid_pause()
+
+        app.ctx.toggle_pause.assert_called_once_with()
+        event, event_ctx, result = app.events.get_nowait()
+        self.assertEqual(event, "raid_pause")
+        self.assertIs(event_ctx, app.ctx)
+        self.assertEqual(result, "queued")
+
+        app.events = queue.Queue()
+        app.raid_action = "record"
+        app._request_raid_pause()
+        app.ctx.toggle_pause.assert_called_once_with()
+        self.assertTrue(app.events.empty())
+
+    def test_pause_is_queued_until_safe_point_then_resumed(self):
+        ctx = core.Context({}, log_callback=mock.Mock())
+        pause_logged = threading.Event()
+        messages = []
+
+        def capture_log(message):
+            messages.append(message)
+            if message.startswith("Raid paused"):
+                pause_logged.set()
+
+        ctx.log = capture_log
+        self.assertEqual(ctx.toggle_pause(), "queued")
+        result = []
+        worker = threading.Thread(
+            target=lambda: result.append(ctx.pause_at_safe_point("Next Stage")), daemon=True
+        )
+        worker.start()
+
+        if not pause_logged.wait(2):
+            ctx.stop()
+            worker.join(1)
+            self.fail("pause request did not reach the safe point")
+        self.assertEqual(ctx.pause_state, "paused")
+        self.assertEqual(ctx.toggle_pause(), "resume")
+        worker.join(2)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result, [True])
+        self.assertEqual(ctx.pause_state, "idle")
+        self.assertIn("Raid resumed before Next Stage.", messages)
+
+    def test_pending_pause_can_be_cancelled_before_safe_point(self):
+        ctx = core.Context({}, log_callback=mock.Mock())
+        ctx.log = mock.Mock()
+
+        self.assertEqual(ctx.toggle_pause(), "queued")
+        self.assertEqual(ctx.toggle_pause(), "cancelled")
+        self.assertTrue(ctx.pause_at_safe_point("Retry"))
+        self.assertEqual(ctx.pause_state, "idle")
+        ctx.log.assert_not_called()
+
+    def test_safe_points_prevent_next_stage_and_retry_clicks_after_stop(self):
+        raid = RaidMode()
+        ctx = types.SimpleNamespace(
+            stopped=True,
+            pause_at_safe_point=mock.Mock(return_value=False),
+            click_until_gone=mock.Mock(return_value=True),
+        )
+
+        self.assertFalse(raid.press_next_stage(ctx, {"confirm_image": "confirm"}))
+        self.assertFalse(raid._click_retry(ctx, (10, 10), mock.Mock(), "green Retry"))
+
+        self.assertEqual(ctx.pause_at_safe_point.call_args_list, [
+            mock.call("Next Stage"), mock.call("Retry"),
+        ])
+        ctx.click_until_gone.assert_not_called()
 
 
 class TestRaidStageTransition(unittest.TestCase):
@@ -756,6 +840,44 @@ class TestRaidStageTransition(unittest.TestCase):
         results_screen_visible.assert_not_called()
         raid.raid_over.assert_not_called()
 
+    def test_boss_results_screen_with_zero_counter_confirms_win_before_minimum_fight_time(self):
+        raid = RaidMode()
+        zero = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = zero
+        raid.hud.enemies_zero.return_value = True
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        raid.settings = mock.Mock(return_value={
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "confirm"},
+            "images": {"results_button": "results"},
+        })
+        raid.raid_results_visible = mock.Mock(return_value=True)
+        raid.raid_failed = mock.Mock(return_value=False)
+        raid._auto_checked = 0.0
+        raid.in_boss_fight = True
+        raid.boss_seen = True
+        raid.boss_dead = False
+        clock = [0.0]
+        ctx = types.SimpleNamespace(
+            stopped=False,
+            find=mock.Mock(return_value=None),
+            sleep=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True,
+            log=mock.Mock(),
+        )
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "min_seconds": 30, "max_seconds": 60, "stall_seconds": 100,
+                "search_step_sec": 0.5, "search_pause_sec": 0, "max_search_steps": 1,
+            }, return_home=False)
+
+        self.assertEqual(result, "END")
+        self.assertTrue(raid.boss_dead)
+        raid.raid_results_visible.assert_called_once()
+        ctx.log.assert_any_call("Enemies counter is 0 with Raid end screen: boss defeated (0s)")
+
     def test_terminal_boss_fight_accepts_zero_counter_after_spawn_wait(self):
         raid = RaidMode()
         zero = np.zeros((2, 2), dtype=np.uint8)
@@ -1248,6 +1370,30 @@ class TestRaidStatusIndicator(unittest.TestCase):
 
 
 class TestAlwaysOnTopSettings(unittest.TestCase):
+    def test_raid_pause_hotkey_is_a_shared_keybinding(self):
+        self.assertEqual(core.shared_config()["raid_pause_hotkey"], "f9")
+        self.assertIn(("raid_pause_hotkey",), main.COMMON_SETTINGS)
+        self.assertIn(("raid_pause_hotkey",), main.KEYBIND_SETTINGS)
+
+    def test_settings_search_matches_descriptions_and_keeps_parent_section(self):
+        app = main.App.__new__(main.App)
+        app.settings_search_var = mock.Mock(get=mock.Mock(return_value="MINIMUM"))
+        app.setting_descriptions = {"raid": {"min_raid_duration_sec": "Minimum raid duration in seconds"}}
+        app.settings_items = [
+            (("raid",), mock.Mock(), True, {"fill": "x"}),
+            (("raid", "min_raid_duration_sec"), mock.Mock(), False, {"fill": "x"}),
+            (("start_delay",), mock.Mock(), True, {"fill": "x"}),
+            (("start_delay",), mock.Mock(), False, {"fill": "x"}),
+        ]
+
+        app._filter_settings()
+
+        self.assertEqual(app.settings_search_text, "MINIMUM")
+        app.settings_items[0][1].pack.assert_called_once_with(fill="x")
+        app.settings_items[1][1].pack.assert_called_once_with(fill="x")
+        app.settings_items[2][1].pack.assert_not_called()
+        app.settings_items[3][1].pack.assert_not_called()
+
     def test_combat_timeout_is_a_shared_default_and_visible_setting(self):
         self.assertEqual(core.shared_config()["mob_farm"]["combat_timeout_sec"], 30)
         self.assertIn(("mob_farm", "combat_timeout_sec"), main.COMMON_SETTINGS)
@@ -1652,6 +1798,56 @@ class TestGameMonitor(unittest.TestCase):
             logger.call_args_list,
         )
 
+    def test_monitor_does_not_report_a_server_teleport_to_another_place(self):
+        clock = [0.0]
+
+        class StopAfterChecks:
+            def __init__(self):
+                self.checks = 0
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, seconds):
+                clock[0] += seconds
+                self.checks += 1
+                if self.checks == 8:
+                    self.stopped = True
+                    return True
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stop_event = StopAfterChecks()
+            service = RobloxMonitor(
+                {
+                    "roblox_game_id": "78266264678775",
+                    "discord_user_id": "12345",
+                    "discord_webhook": "https://discord.example/webhook",
+                },
+                log_callback=mock.Mock(),
+                stop_event=stop_event,
+            )
+            with mock.patch("monitor.log_dir", return_value=Path(tmp)), \
+                    mock.patch("monitor.get_latest_log", return_value=Path(tmp) / "player.log"), \
+                    mock.patch("monitor.read_log", side_effect=[
+                        ("[FLog::GameJoinLoadTime] PlaceId: 78266264678775", 48),
+                        (
+                            "[FLog::UgcExperienceController] teleporting\n"
+                            "[FLog::GameJoinLoadTime] PlaceId: 99999999999999 UniverseId: 88888888888888",
+                            132,
+                        ),
+                        *[("", 132)] * 8,
+                    ]), \
+                    mock.patch("monitor.get_roblox_process", return_value=True), \
+                    mock.patch("monitor.CHECK_INTERVAL", 5), \
+                    mock.patch("monitor.CONFIRMATION_DELAY", 10), \
+                    mock.patch("monitor.send_discord") as send, \
+                    mock.patch("monitor.time.monotonic", side_effect=lambda: clock[0]):
+                service.run()
+
+        send.assert_not_called()
+
     def test_monitor_toggle_saves_enabled_and_updates_button(self):
         app = main.App.__new__(main.App)
         app.root = mock.Mock()
@@ -1986,7 +2182,11 @@ class TestRaidHomeActions(unittest.TestCase):
     def test_homing_view_scrolls_then_moves_down_under_right_click(self):
         ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True), _nudge=mock.Mock())
         movement_order = []
-        ctx._nudge.side_effect = lambda *delta: movement_order.append(("nudge", delta))
+        timeline = []
+        ctx.sleep.side_effect = lambda seconds, exact=False: timeline.append(("sleep", seconds)) or True
+        ctx._nudge.side_effect = lambda *delta: (
+            movement_order.append(("nudge", delta)), timeline.append(("nudge", delta))
+        )
 
         class FakeMouse:
             def __init__(self):
@@ -2001,6 +2201,7 @@ class TestRaidHomeActions(unittest.TestCase):
             @position.setter
             def position(self, value):
                 self.position_writes.append(value)
+                timeline.append(("position", value))
                 self._position = value
 
         mouse = FakeMouse()
@@ -2015,7 +2216,9 @@ class TestRaidHomeActions(unittest.TestCase):
                 mock.patch("core.pyautogui.size", return_value=(800, 600)), \
                 mock.patch("core.inp", input_mock):
             input_mock.PAUSE = 0.02
-            input_mock.mouseDown.side_effect = lambda **kwargs: movement_order.append(("mouseDown", kwargs))
+            input_mock.mouseDown.side_effect = lambda **kwargs: (
+                movement_order.append(("mouseDown", kwargs)), timeline.append(("mouseDown", kwargs))
+            )
             self.assertTrue(homing.prepare_view())
 
         self.assertEqual(mouse.scroll.call_args_list, [mock.call(0, -1), mock.call(0, -1)])
@@ -2023,6 +2226,11 @@ class TestRaidHomeActions(unittest.TestCase):
         self.assertEqual(ctx._nudge.call_args_list, [mock.call(0, 100)] * 20)
         self.assertEqual(movement_order[0], ("mouseDown", {"button": "right"}))
         self.assertEqual(movement_order[1], ("nudge", (0, 100)))
+        center = timeline.index(("position", (400, 210)))
+        delay = timeline.index(("sleep", 0.5))
+        pan = timeline.index(("mouseDown", {"button": "right"}))
+        self.assertLess(center, delay)
+        self.assertLess(delay, pan)
         self.assertEqual(sum(call.args[1] for call in ctx._nudge.call_args_list), 2000)
         input_mock.mouseUp.assert_called_once_with(button="right")
         self.assertEqual(input_mock.PAUSE, 0.02)
@@ -3019,6 +3227,7 @@ class TestMobFarmMode(unittest.TestCase):
         self.icon = _make_synthetic_icon()
         cv2.imwrite(str(self.images_dir / "attack.png"), self.icon)
 
+        self.auto_attack_check = mock.Mock(return_value=True)
         self.patchers = [
             mock.patch.object(mob_farm, "profile_dir", return_value=self.profile_root),
             mock.patch.object(mob_farm, "save_dir", side_effect=lambda kind: self.profile_root / kind),
@@ -3026,6 +3235,7 @@ class TestMobFarmMode(unittest.TestCase):
                               side_effect=lambda kind, name: self.tmp_path / kind / name),
             mock.patch.object(mob_farm, "inp", mock.MagicMock()),
             mock.patch.object(mob_farm.pyautogui, "size", return_value=(1920, 1080)),
+            mock.patch.object(mob_farm.RaidMode, "ensure_auto_attack", self.auto_attack_check),
         ]
         for p in self.patchers:
             p.start()
@@ -3047,6 +3257,28 @@ class TestMobFarmMode(unittest.TestCase):
 
     def _scene_without_icon(self):
         return _make_cluttered_bg(np.random.default_rng(99), 300)
+
+    def test_play_checks_auto_attack_once_at_start_for_each_farm_type(self):
+        raid_settings = {"auto_attack": {"key": "t"}}
+        timed_dir = self.farms_dir / mob_farm.TIMED
+        timed_dir.mkdir()
+        (timed_dir / "timed_rec.json").write_text(json.dumps({
+            "name": "timed_rec", "length": 1.0, "events": [],
+        }), encoding="utf-8")
+        ctx = FakeCtx(config={"raid": raid_settings}, option="timed_rec")
+        mode = mob_farm.MobFarmMode()
+        with mock.patch.object(mode, "play_timed") as play_timed:
+            mode.play(ctx, mob_farm.TIMED)
+        self.auto_attack_check.assert_called_once_with(ctx, raid_settings)
+        play_timed.assert_called_once()
+
+        self.auto_attack_check.reset_mock()
+        self._write_farm("enemy_rec", {"name": "enemy_rec", "clicks": [[500, 500, "left"]]})
+        ctx = FakeCtx(config={"raid": raid_settings}, option="enemy_rec")
+        ctx.stopped = True
+        with mock.patch.object(mode, "_load_enemy_matcher", return_value=None):
+            mode.play(ctx, mob_farm.TARGETED)
+        self.auto_attack_check.assert_called_once_with(ctx, raid_settings)
 
     def test_click_points_old_and_new(self):
         self._write_farm("new_rec", {
@@ -3604,6 +3836,74 @@ class TestCardPriority(unittest.TestCase):
                 removed = cards.delete_card("Second Wind")
                 self.assertEqual(removed, 6)
                 self.assertEqual(cards.known_names(), [])
+
+    def test_rename_card_renames_all_name_variants_and_full_pictures(self):
+        import cards
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_cards = root / "shared" / "cards"
+            profile_cards = root / "profiles" / "P" / "cards"
+            for directory in (shared_cards, profile_cards):
+                (directory / "full").mkdir(parents=True)
+                (directory / "full" / "Second Wind.png").write_bytes(b"full")
+            for directory, filename, content in (
+                (shared_cards, "Second Wind.png", b"name"),
+                (shared_cards, "Second Wind (2).png", b"variant"),
+                (profile_cards, "Second Wind (3).png", b"profile variant"),
+            ):
+                (directory / filename).write_bytes(content)
+
+            with mock.patch.object(cards, "LIBRARY_DIR", shared_cards), \
+                    mock.patch.object(cards, "profile_dir", return_value=root / "profiles" / "P"):
+                self.assertEqual(cards.rename_card("Second Wind", "Quickstep"), "Quickstep")
+                self.assertEqual(cards.known_names(), ["Quickstep"])
+                self.assertEqual((shared_cards / "Quickstep.png").read_bytes(), b"name")
+                self.assertEqual((shared_cards / "Quickstep (2).png").read_bytes(), b"variant")
+                self.assertEqual((profile_cards / "Quickstep (3).png").read_bytes(), b"profile variant")
+                self.assertEqual((shared_cards / "full" / "Quickstep.png").read_bytes(), b"full")
+                self.assertEqual((profile_cards / "full" / "Quickstep.png").read_bytes(), b"full")
+
+    def test_rename_card_rejects_an_existing_name_without_changing_files(self):
+        import cards
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library = root / "shared" / "cards"
+            library.mkdir(parents=True)
+            (library / "Second Wind.png").write_bytes(b"old")
+            (library / "Quickstep.png").write_bytes(b"existing")
+
+            with mock.patch.object(cards, "LIBRARY_DIR", library), \
+                    mock.patch.object(cards, "profile_dir", return_value=None):
+                with self.assertRaisesRegex(ValueError, "already exists"):
+                    cards.rename_card("Second Wind", "Quickstep")
+
+            self.assertEqual((library / "Second Wind.png").read_bytes(), b"old")
+            self.assertEqual((library / "Quickstep.png").read_bytes(), b"existing")
+
+    def test_cards_tab_rename_updates_ranked_order_but_not_unranked_priority(self):
+        import cards_tab
+        for priority, expected, should_save in (
+            (["First", "Second Wind", "Third"], ["First", "Quickstep", "Third"], True),
+            (["First", "Third"], ["First", "Third"], False),
+        ):
+            with self.subTest(ranked=should_save):
+                tab = cards_tab.CardsTab.__new__(cards_tab.CardsTab)
+                tab.root = mock.sentinel.root
+                tab.C = {"green": "green"}
+                tab.app = types.SimpleNamespace(log=mock.Mock())
+                tab.render = mock.Mock()
+                config = {"raid": {"cards": {"priority": list(priority)}}}
+                with mock.patch.object(cards_tab.simpledialog, "askstring", return_value="Quickstep"), \
+                        mock.patch.object(cards_tab.cards, "rename_card", return_value="Quickstep") as rename, \
+                        mock.patch.object(cards_tab, "load_config", return_value=config), \
+                        mock.patch.object(cards_tab, "save_config", return_value=Path("P/config.json")) as save:
+                    tab.rename_card("Second Wind")
+
+                rename.assert_called_once_with("Second Wind", "Quickstep")
+                self.assertEqual(config["raid"]["cards"]["priority"], expected)
+                self.assertEqual(save.called, should_save)
+                tab.app.log.assert_called_once()
+                tab.render.assert_called_once()
 
     def test_unknown_cards_are_saved_once_and_can_be_named(self):
         import cards

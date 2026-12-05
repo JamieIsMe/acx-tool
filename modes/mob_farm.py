@@ -15,6 +15,7 @@ from pynput import keyboard, mouse
 from core import SHARED_DIR, data_path, inp, profile_dir, save_dir
 from icon import IconMatcher
 from . import Mode, register
+from .raid import RaidMode
 
 TIMED = "timed"
 TARGETED = "targeted"
@@ -328,6 +329,8 @@ class MobFarmMode(Mode):
             if "events" not in data or "clicks" in data:
                 ctx.log(f"'{name}' is not a timed replay recording.")
                 return
+            if not self._ensure_auto_attack(ctx):
+                return
             self.play_timed(ctx, name, data)
             return
         if "clicks" not in data:
@@ -338,6 +341,8 @@ class MobFarmMode(Mode):
         image = s["image"]
         if not data_path("images", image).is_file():
             ctx.log(f"Error: images/{image} is missing. Crop it from a screenshot of the 'leaving combat' text.")
+            return
+        if not self._ensure_auto_attack(ctx):
             return
         matcher = self._load_enemy_matcher(ctx, s)
         leaving_combat_search = _LeavingCombatSearch(ctx)
@@ -374,6 +379,17 @@ class MobFarmMode(Mode):
             loops += 1
             ctx.log(f"Loop {loops} done")
         ctx.log(f"Mob Farm stopped after {loops} loop{'s' if loops != 1 else ''}.")
+
+    @staticmethod
+    def _ensure_auto_attack(ctx):
+        raid = RaidMode()
+        raid._auto_checked = 0.0
+        raid._auto_last = "unchecked"
+        raid._auto_box = None
+        if not raid.ensure_auto_attack(ctx, ctx.config.get("raid", {})):
+            ctx.log("Cannot confirm auto-attack is on; Mob Farm stopped.")
+            return False
+        return True
 
     @staticmethod
     def _load_enemy_matcher(ctx, s):

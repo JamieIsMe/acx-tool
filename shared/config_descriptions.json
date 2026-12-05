@@ -3,6 +3,7 @@
   "human_jitter": "Adds a small random delay to automated actions so they are not all timed identically.",
   "log_file": "File name used for the activity log written by the app.",
   "stop_hotkey": "Keyboard shortcut that immediately stops the running automation.",
+  "raid_pause_hotkey": "Keyboard shortcut to queue or resume a raid pause at the next stage or retry (restart the app after changing).",
   "start_delay": "Seconds to wait after Start is pressed before automation begins.",
   "always_on_top": "Keep the ACX-Tool window above other windows.",
   "debug_images": "Save diagnostic images during automation to help investigate recognition problems.",
