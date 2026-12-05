@@ -174,6 +174,28 @@ def card_picture(name):
     return None
 
 
+def delete_card(name):
+    """Delete every name-picture and whole-card picture for a card name."""
+    name = clean_name(name)
+    if not name:
+        return 0
+    want = name.lower()
+    removed = 0
+    for d in library_dirs():
+        if d.is_dir():
+            for f in list(d.glob("*.png")):
+                if card_name(f).lower() == want:
+                    f.unlink(missing_ok=True)
+                    removed += 1
+        full_dir = d / "full"
+        if full_dir.is_dir():
+            for f in list(full_dir.glob("*.png")):
+                if f.stem.lower() == want:
+                    f.unlink(missing_ok=True)
+                    removed += 1
+    return removed
+
+
 def save_card_picture(name, source):
     """Keep a (smaller) copy of a whole-card picture as shared/cards/full/<name>.png, unless there is one."""
     from PIL import Image

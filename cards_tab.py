@@ -10,6 +10,7 @@ Test: after a countdown, reads the card screen that's showing and says which car
 
 import tkinter as tk
 from tkinter import ttk
+from tkinter import messagebox
 
 from PIL import Image, ImageTk
 
@@ -222,6 +223,8 @@ class CardsTab:
                                                                                                   anchor="n")
         side = tk.Frame(body, bg=C["panel"])
         side.pack(side="left", anchor="n")
+        self.Button(side, "Delete card", lambda: self.delete_card(name), C["red"], C["red_hi"],
+                    size=10, padx=12, pady=4).pack(anchor="w", pady=(0, 6))
         if ranked:
             self.Button(side, "✕ Unrank", self.unrank, C["field"], C["border"], fg=C["text"], size=10, padx=12,
                         pady=4).pack(anchor="w")
@@ -268,6 +271,30 @@ class CardsTab:
         self.render()
         self.ranked_box.selection_set(len(names) - 1)
         self.ranked_box.see(len(names) - 1)
+
+    def delete_card(self, name):
+        if not messagebox.askyesno(
+            "Delete card",
+            f"Permanently delete '{name}' and remove it from card priority?",
+            parent=self.root,
+            icon="warning",
+        ):
+            return
+        removed = cards.delete_card(name)
+        cfg = load_config()
+        card_settings = cfg.setdefault("raid", {}).setdefault("cards", {})
+        priority = card_settings.get("priority", [])
+        card_settings["priority"] = [
+            item for item in priority
+            if not isinstance(item, str) or item.lower() != name.lower()
+        ]
+        out = save_config(cfg)
+        self.app.log(
+            f"Deleted card '{name}' ({removed} image file{'s' if removed != 1 else ''}); "
+            f"priority saved to {out.parent.name}/{out.name}",
+            tag="good",
+        )
+        self.render(f"✓ Deleted '{name}'.", self.C["green"])
 
     def name_capture(self, cap):
         try:

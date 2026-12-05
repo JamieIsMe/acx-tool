@@ -3229,3 +3229,20 @@ class TestCardPriority(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+    def test_delete_card_removes_name_variants_and_full_picture(self):
+        import cards
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_cards = root / "shared" / "cards"
+            profile_cards = root / "profiles" / "P" / "cards"
+            for directory in (shared_cards, profile_cards):
+                (directory / "full").mkdir(parents=True)
+                (directory / "Second Wind.png").write_bytes(b"name")
+                (directory / "Second Wind (2).png").write_bytes(b"variant")
+                (directory / "full" / "Second Wind.png").write_bytes(b"full")
+
+            with mock.patch.object(cards, "LIBRARY_DIR", shared_cards), \
+                    mock.patch.object(cards, "profile_dir", return_value=root / "profiles" / "P"):
+                removed = cards.delete_card("Second Wind")
+                self.assertEqual(removed, 6)
+                self.assertEqual(cards.known_names(), [])
