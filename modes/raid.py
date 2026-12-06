@@ -566,10 +566,13 @@ class RaidMode(Mode):
         c = s["cards"]
         if not self._pause_at_safe_point(ctx, "Next Stage"):
             return False
-        if s.get("auto_attack", {}).get("off_before_next_stage", True):
-            # Turn auto attack off before leaving the stage (keep going even if it can't be confirmed).
-            if not self.ensure_auto_attack(ctx, s, enabled=False):
-                ctx.log("Couldn't confirm auto attack is off; clicking Next Stage anyway")
+        a = s.get("auto_attack", {})
+        if a.get("off_before_next_stage", True) and a.get("key"):
+            # Toggle auto attack (it is on during fights) without checking the button: the
+            # card / Next Stage screen hides it.
+            ctx.log(f"Pressing {a['key'].upper()} to turn auto attack off")
+            ctx.press(a["key"])
+            ctx.sleep(0.3, exact=True)
         ctx.log("Clicking Next Stage")
         if ctx.click_until_gone(c["confirm_image"], tries=6, wait=2.5):
             ctx.log("Next Stage clicked")
