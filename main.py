@@ -3,7 +3,7 @@
 Run:  python main.py
 Stop: Stop button or the hotkey (F8 by default).
 """
-commit w
+
 import ctypes
 from ctypes import wintypes
 import json
