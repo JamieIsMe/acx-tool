@@ -123,6 +123,7 @@
       "off_image": "auto_off.png",
       "on_image": "auto_on.png",
       "key": "t",
+      "off_before_next_stage": true,
       "check_every_sec": 10,
       "match_confidence": 0.85,
       "sword_brightness_on": 205,
