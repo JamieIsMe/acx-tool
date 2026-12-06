@@ -109,6 +109,7 @@ class RaidMode(Mode):
         self.hud = HUD(ctx)
         self.raids = 0
         self.failed_raids = 0
+        self.stop_reason = None
         self.raid_started_at = None
         self.completed_raid_seconds = 0.0
         self.completed_raid_count = 0
@@ -148,9 +149,11 @@ class RaidMode(Mode):
                 state = self.fight_until_results(ctx, s, img)
             elif state in ("AUTO_ATTACK_ERROR", "HOMING_ERROR"):
                 if state == "AUTO_ATTACK_ERROR":
-                    ctx.log("Raid stopped because auto-attack could not be verified in the required state.")
+                    self.stop_reason = "Auto-attack could not be verified in the required state."
+                    ctx.log(f"Raid stopped because {self.stop_reason.lower()}")
                 else:
-                    ctx.log("Raid stopped because homing did not complete safely.")
+                    self.stop_reason = "Homing did not complete safely."
+                    ctx.log(f"Raid stopped because {self.stop_reason.lower()}")
                 break
             elif state == "STOP":
                 break
@@ -161,7 +164,11 @@ class RaidMode(Mode):
                 if self.wait_for_raid_end(ctx, s, img):
                     state = "END"
                     continue
-                ctx.log("Raid stopped because a fight could not be confirmed clear; correct the position or HUD and restart.")
+                self.stop_reason = "A fight could not be confirmed clear."
+                ctx.log(
+                    "Raid stopped because a fight could not be confirmed clear; "
+                    "correct the position or HUD and restart."
+                )
                 break
             elif state == "END":
                 state = self.end_sequence(ctx, s, img)
@@ -331,8 +338,10 @@ class RaidMode(Mode):
                         return stage_result
                 before = self.hud.room_img() if 2 <= floor_number <= 4 and not self.in_boss_stage else None
                 self.walk(ctx, data)
-                if before is not None and not self.hud.changed(before, self.hud.room_img()):
-                    ctx.log("Note: room counter didn't change during this walk")
+                if before is not None:
+                    after = self.hud.room_img()
+                    if after is not None and np.array_equal(before, after):
+                        ctx.log("Note: room counter image remained unchanged during this walk")
             elif kind == "stage":
                 stage_result = self.wait_for_stage(ctx, s, img)
                 if stage_result != "OK":

@@ -122,14 +122,14 @@ def get_roblox_process():
         return False
 
 
-def send_discord(webhook_url, discord_user_id, message):
+def send_discord(webhook_url, discord_user_id, message, username="Roblox AFK Monitor"):
     webhook_url = str(webhook_url or "").strip()
     discord_user_id = str(discord_user_id or "").strip()
     if not webhook_url or not discord_user_id:
         raise ValueError("Discord webhook URL and user ID are required")
     payload = json.dumps({
         "content": f"<@{discord_user_id}>\n{message}",
-        "username": "Roblox AFK Monitor",
+        "username": username,
         "allowed_mentions": {"users": [discord_user_id]},
     }).encode("utf-8")
     request = urllib.request.Request(

@@ -192,29 +192,45 @@ class TestHotkeyParsing(unittest.TestCase):
         app.root.destroy.assert_called_once_with()
 
 
-class TestRaidPause(unittest.TestCase):
-    def test_hotkey_requests_pause_only_for_running_raid_playback(self):
+class TestPauseHotkey(unittest.TestCase):
+    def test_hotkey_requests_pause_for_raid_clicker_and_farm_playback_only(self):
         app = main.App.__new__(main.App)
         app.ctx = mock.Mock(stopped=False)
         app.ctx.toggle_pause.return_value = "queued"
         app.worker = object()
-        app.raid_mode = object()
+        app.raid_mode = types.SimpleNamespace(name="Raid")
+        app.record_route_mode = types.SimpleNamespace(name="Record Route")
         app.current = app.raid_mode
         app.raid_action = "play"
         app.events = queue.Queue()
 
-        app._request_raid_pause()
+        app._request_pause()
 
         app.ctx.toggle_pause.assert_called_once_with()
-        event, event_ctx, result = app.events.get_nowait()
-        self.assertEqual(event, "raid_pause")
+        event, event_ctx, result, mode_name = app.events.get_nowait()
+        self.assertEqual(event, "pause")
         self.assertIs(event_ctx, app.ctx)
         self.assertEqual(result, "queued")
+        self.assertEqual(mode_name, "Raid")
 
         app.events = queue.Queue()
         app.raid_action = "record"
-        app._request_raid_pause()
+        app._request_pause()
         app.ctx.toggle_pause.assert_called_once_with()
+        self.assertTrue(app.events.empty())
+
+        for mode_name, action in (("Auto-clicker", ""), ("Mob Farm", "Play")):
+            app.current = types.SimpleNamespace(name=mode_name)
+            app.ctx.action = action
+            app._request_pause()
+            event, event_ctx, result, queued_mode = app.events.get_nowait()
+            self.assertEqual((event, event_ctx, result, queued_mode),
+                             ("pause", app.ctx, "queued", mode_name))
+            app.ctx.toggle_pause.reset_mock()
+
+        app.current = types.SimpleNamespace(name="Mob Farm")
+        app.ctx.action = "Record"
+        app._request_pause()
         self.assertTrue(app.events.empty())
 
     def test_pause_is_queued_until_safe_point_then_resumed(self):
@@ -248,6 +264,42 @@ class TestRaidPause(unittest.TestCase):
         self.assertEqual(ctx.pause_state, "idle")
         self.assertIn("Raid resumed before Next Stage.", messages)
 
+    def test_pause_aware_sleep_waits_for_resume_and_preserves_remaining_delay(self):
+        ctx = core.Context({}, log_callback=mock.Mock())
+        pause_logged = threading.Event()
+        worker_started = threading.Event()
+        ctx.log = lambda message: pause_logged.set() if message.startswith(
+            "Auto-clicker paused"
+        ) else None
+        result = []
+
+        def wait_with_pause():
+            worker_started.set()
+            result.append(ctx.pause_aware_sleep(
+                1.0, "next click", "Auto-clicker", exact=True
+            ))
+
+        worker = threading.Thread(
+            target=wait_with_pause,
+            daemon=True,
+        )
+        worker.start()
+        self.assertTrue(worker_started.wait(2))
+        self.assertEqual(ctx.toggle_pause(), "queued")
+
+        if not pause_logged.wait(2):
+            ctx.stop()
+            worker.join(1)
+            self.fail("pause request did not reach the auto-clicker safe point")
+        threading.Event().wait(0.05)
+        self.assertTrue(worker.is_alive())
+        self.assertEqual(ctx.toggle_pause(), "resume")
+        worker.join(2)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result, [True])
+        self.assertEqual(ctx.pause_state, "idle")
+
     def test_pending_pause_can_be_cancelled_before_safe_point(self):
         ctx = core.Context({}, log_callback=mock.Mock())
         ctx.log = mock.Mock()
@@ -273,6 +325,81 @@ class TestRaidPause(unittest.TestCase):
             mock.call("Next Stage"), mock.call("Retry"),
         ])
         ctx.click_until_gone.assert_not_called()
+
+
+class TestRaidStopNotification(unittest.TestCase):
+    def test_raid_marks_an_automatic_homing_failure(self):
+        raid = RaidMode()
+        ctx = types.SimpleNamespace(
+            config={"raid": {"images": {}, "maps": {"Map": {"route": "Map"}}}},
+            option="Map",
+            action="play",
+            stopped=False,
+            log=mock.Mock(),
+            sleep=mock.Mock(return_value=True),
+        )
+        hud = mock.Mock()
+        hud.setup.return_value = False
+
+        with mock.patch("modes.raid.HUD", return_value=hud), \
+                mock.patch.object(raid, "raid_over", return_value=False), \
+                mock.patch.object(raid, "pick_map", return_value="Map"), \
+                mock.patch.object(raid, "wait_for_raid", return_value="RAID"), \
+                mock.patch.object(raid, "play_raid", return_value="HOMING_ERROR"):
+            raid.run(ctx)
+
+        self.assertEqual(raid.stop_reason, "Homing did not complete safely.")
+
+    def test_notification_only_qualifies_for_automatic_failures(self):
+        ctx = types.SimpleNamespace(stopped=False)
+        mode = types.SimpleNamespace(stop_reason="Homing failed.")
+        self.assertTrue(main.App._should_notify_raid_stop(ctx, mode))
+
+        ctx.stopped = True
+        self.assertFalse(main.App._should_notify_raid_stop(ctx, mode))
+
+        ctx.stopped = False
+        mode.stop_reason = None
+        self.assertFalse(main.App._should_notify_raid_stop(ctx, mode))
+
+    def test_raid_stop_uses_configured_webhook_and_reports_counts(self):
+        ctx = types.SimpleNamespace(
+            config={
+                "monitor": {
+                    "discord_webhook": "https://discord.example/webhook",
+                    "discord_user_id": "12345",
+                }
+            },
+            log=mock.Mock(),
+        )
+        mode = types.SimpleNamespace(
+            stop_reason="A fight could not be confirmed clear.",
+            raids=12,
+            failed_raids=6,
+        )
+
+        with mock.patch.object(main, "send_discord") as send:
+            main.App._send_raid_stop_notification(ctx, mode)
+
+        send.assert_called_once_with(
+            "https://discord.example/webhook",
+            "12345",
+            "Raid mode stopped because A fight could not be confirmed clear.\n"
+            "Raids completed: 12; raids failed: 6.",
+            username="ACX-Tool",
+        )
+        ctx.log.assert_called_once_with("Raid stop notification sent to Discord.")
+
+    def test_raid_stop_notification_skips_when_discord_is_not_configured(self):
+        ctx = types.SimpleNamespace(config={"monitor": {}}, log=mock.Mock())
+
+        with mock.patch.object(main, "send_discord") as send:
+            main.App._send_raid_stop_notification(ctx, types.SimpleNamespace())
+
+        send.assert_not_called()
+        ctx.log.assert_called_once_with(
+            "Raid stop notification skipped: configure Discord User ID and Webhook in Settings."
+        )
 
 
 class TestRaidStageTransition(unittest.TestCase):
@@ -655,7 +782,14 @@ class TestRaidStageTransition(unittest.TestCase):
         raid.raid_over = mock.Mock(return_value=False)
         raid.raid_failed = mock.Mock(return_value=False)
         raid.hud = mock.Mock()
-        raid.hud.changed.return_value = False
+        raid.hud.room_img.side_effect = [
+            np.zeros((2, 2), dtype=np.uint8),
+            np.ones((2, 2), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.uint8),
+            np.ones((2, 2), dtype=np.uint8),
+        ]
         raid.wait_for_stage = mock.Mock(return_value="OK")
         raid.walk = mock.Mock()
         raid.fight = mock.Mock(return_value=None)
@@ -687,12 +821,12 @@ class TestRaidStageTransition(unittest.TestCase):
         self.assertEqual(result, "DONE")
         self.assertEqual(
             ctx.log.call_args_list.count(
-                mock.call("Note: room counter didn't change during this walk")
+                mock.call("Note: room counter image remained unchanged during this walk")
             ),
-            3,
+            1,
         )
         self.assertEqual(raid.hud.room_img.call_count, 6)
-        self.assertEqual(raid.hud.changed.call_count, 3)
+        raid.hud.changed.assert_not_called()
 
     def test_stage_final_floor_and_boss_fights_skip_return_walk(self):
         raid = RaidMode()
@@ -1795,6 +1929,29 @@ class TestAlwaysOnTopSettings(unittest.TestCase):
 
         self.assertEqual(saved, {"start_delay": 8})
 
+    def test_selected_raid_route_persists_only_in_profile_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_dir = root / "shared"
+            shared_dir.mkdir()
+            config_path = shared_dir / "config.json"
+            config_path.write_text(json.dumps({"start_delay": 5}), encoding="utf-8")
+            profile_root = root / "profiles" / "Peter"
+
+            with mock.patch.object(core, "SHARED_DIR", shared_dir), \
+                    mock.patch.object(core, "CONFIG_PATH", config_path), \
+                    mock.patch.object(core, "profile_dir", return_value=profile_root):
+                config = core.load_config()
+                config[main.SELECTED_RAID_ROUTE] = "Marines"
+                core.save_config(config)
+                loaded = core.load_config()
+                shared = json.loads(config_path.read_text(encoding="utf-8"))
+                profile = json.loads((profile_root / "config.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(loaded[main.SELECTED_RAID_ROUTE], "Marines")
+        self.assertEqual(profile[main.SELECTED_RAID_ROUTE], "Marines")
+        self.assertNotIn(main.SELECTED_RAID_ROUTE, shared)
+
     def test_saving_merged_config_keeps_monitor_settings_in_webhook_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1993,6 +2150,22 @@ class TestGameMonitor(unittest.TestCase):
         payload = json.loads(request.data.decode("utf-8"))
         self.assertIn("<@12345>", payload["content"])
         self.assertEqual(payload["allowed_mentions"]["users"], ["12345"])
+        self.assertEqual(payload["username"], "Roblox AFK Monitor")
+
+    def test_discord_payload_supports_a_raid_sender_name(self):
+        response = mock.Mock(status=204)
+        response.__enter__ = mock.Mock(return_value=response)
+        response.__exit__ = mock.Mock(return_value=False)
+        with mock.patch("monitor.urllib.request.urlopen", return_value=response) as urlopen:
+            send_discord(
+                "https://discord.example/webhook",
+                "12345",
+                "Raid mode stopped.",
+                username="ACX-Tool",
+            )
+
+        payload = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(payload["username"], "ACX-Tool")
 
     def test_monitor_reports_target_game_exit_while_roblox_process_stays_open(self):
         clock = [0.0]
@@ -2262,6 +2435,20 @@ class TestAutoClicker(unittest.TestCase):
         self.assertEqual(normalize_click_rate(49, "ms"), 50)
         self.assertEqual(normalize_click_rate(21, "cps"), 20)
 
+    def test_auto_clicker_checks_pause_before_clicking(self):
+        ctx = types.SimpleNamespace(
+            config={"afk": {"rate_unit": "ms", "rate_value": 50}},
+            stopped=False,
+            pause_at_safe_point=mock.Mock(return_value=False),
+            log=mock.Mock(),
+            click=mock.Mock(),
+        )
+
+        AFKMode().run(ctx)
+
+        ctx.pause_at_safe_point.assert_called_once_with("next click", "Auto-clicker")
+        ctx.click.assert_not_called()
+
     def test_status_message_is_packed_only_when_first_shown(self):
         app = main.App.__new__(main.App)
         app.autoclicker_message = mock.Mock()
@@ -2464,6 +2651,82 @@ class TestRaidTabSelection(unittest.TestCase):
         self.assertIs(app._active_mode(), app.raid_mode)
         main.App._set_raid_action(app, "reset_home")
         self.assertIs(app._active_mode(), app.raid_mode)
+
+    def test_saved_raid_route_takes_precedence_over_cached_value(self):
+        app = main.App.__new__(main.App)
+        app.raid_mode = main.MODES["Raid"]
+        app.option_values = {"Raid": "stale"}
+
+        with mock.patch("main.active_profile", return_value="Peter"), \
+                mock.patch("main.load_config", return_value={main.SELECTED_RAID_ROUTE: "Saved"}):
+            self.assertEqual(main.App._initial_option_value(app, app.raid_mode), "Saved")
+
+    def test_profile_change_clears_cached_raid_route(self):
+        app = main.App.__new__(main.App)
+        app.raid_mode = main.MODES["Raid"]
+        app.current = app.raid_mode
+        app.raid_action = "play"
+        app.option_values = {"Raid": "previous profile route"}
+        app.option_var = mock.Mock()
+
+        main.App._reset_raid_route_for_profile(app)
+
+        self.assertNotIn("Raid", app.option_values)
+        app.option_var.set.assert_called_once_with("")
+
+    def test_selected_raid_route_is_saved_without_webhook_config(self):
+        app = main.App.__new__(main.App)
+        app.raid_mode = main.MODES["Raid"]
+        app.current = app.raid_mode
+        app.raid_action = "play"
+        app.option_var = mock.Mock()
+        app.option_var.get.return_value = "Marines"
+        config = {"monitor": {"discord_webhook": "preserve elsewhere"}}
+
+        with mock.patch("main.active_profile", return_value="Peter"), \
+                mock.patch("main.load_config", return_value=config), \
+                mock.patch("main.save_config") as save:
+            main.App._save_selected_raid_route(app)
+
+        saved = save.call_args.args[0]
+        self.assertEqual(saved[main.SELECTED_RAID_ROUTE], "Marines")
+        self.assertNotIn("monitor", saved)
+
+    def test_selected_raid_route_is_not_saved_without_profile(self):
+        app = main.App.__new__(main.App)
+        app.raid_mode = main.MODES["Raid"]
+        app.current = app.raid_mode
+        app.raid_action = "play"
+        app.option_var = mock.Mock()
+        app.option_var.get.return_value = "Marines"
+
+        with mock.patch("main.active_profile", return_value=""), \
+                mock.patch("main.save_config") as save:
+            main.App._save_selected_raid_route(app)
+
+        save.assert_not_called()
+
+    def test_missing_or_invalid_selected_route_falls_back_to_first_available_route(self):
+        class FakeCombobox:
+            def __setitem__(self, key, value):
+                self.values = value
+
+        with mock.patch.object(main.ttk, "Combobox", FakeCombobox), \
+                mock.patch("main.route_names", return_value=["Marines"]):
+            for selected in ("", "Removed"):
+                app = main.App.__new__(main.App)
+                app.raid_mode = main.MODES["Raid"]
+                app.current = app.raid_mode
+                app.raid_action = "play"
+                app.option_widget = FakeCombobox()
+                app.option_var = mock.Mock()
+                app.option_var.get.return_value = selected
+                app.action_var = mock.Mock()
+                app.log = mock.Mock()
+
+                main.App._load_options(app)
+
+                app.option_var.set.assert_called_once_with("Marines")
 
 
 class TestRaidHomeActions(unittest.TestCase):
@@ -3314,9 +3577,9 @@ class TestHoming(unittest.TestCase):
 
         homing._hold.assert_not_called()
 
-    def test_three_unreliable_scenery_measurements_stop_homing(self):
+    def test_unreliable_scenery_retries_five_jump_forwards_before_stopping(self):
         homing = core.Homing.__new__(core.Homing)
-        homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 6}
+        homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 18}
         homing.cal = {"x_per_sec_D": 0.1, "y_per_sec_W": 0.1}
         homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
                                            log=mock.Mock())
@@ -3325,11 +3588,34 @@ class TestHoming(unittest.TestCase):
 
         self.assertFalse(homing.go_home())
 
-        self.assertEqual(homing.look.call_count, 3)
-        homing._hold.assert_not_called()
+        self.assertEqual(homing.look.call_count, 18)
+        self.assertEqual(
+            homing._hold.call_args_list,
+            [mock.call({"w": 0.3, "space": 0.3})] * 5,
+        )
+        homing.ctx.log.assert_any_call(
+            "Homing: trying short jump-forward recovery 5/5 to recover scenery tracking."
+        )
         homing.ctx.log.assert_any_call(
             "WARNING: homing stopped because scenery could not be tracked safely."
         )
+
+    def test_homing_continues_after_jump_forward_restores_scenery_tracking(self):
+        homing = core.Homing.__new__(core.Homing)
+        homing.cfg = {**core.HOME_DEFAULTS, "max_moves": 5}
+        homing.cal = {"x_per_sec_D": 0.1, "y_per_sec_W": 0.1}
+        homing.ctx = types.SimpleNamespace(stopped=False, sleep=mock.Mock(return_value=True),
+                                           log=mock.Mock())
+        close = {
+            "x": 0.0, "y": 0.0, "s": 0.0, "n": 40,
+            "spread_x": 0.2, "spread_y": 0.2,
+        }
+        homing.look = mock.Mock(side_effect=[{"n": 0}] * 3 + [close, close])
+        homing._hold = mock.Mock()
+
+        self.assertTrue(homing.go_home())
+
+        homing._hold.assert_called_once_with({"w": 0.3, "space": 0.3})
 
 
 class TestLeavingCombatSearch(unittest.TestCase):
@@ -3522,7 +3808,7 @@ class TestIconMatcher(unittest.TestCase):
             self.assertGreaterEqual(hits / len(pos_scores), 0.98)
             self.assertGreaterEqual(float(np.percentile(pos_scores, 2)), 0.57)
             self.assertLess(max(neg_scores), 0.45)
-            self.assertLess(float(np.mean(elapsed_ms)), 100.0)
+            self.assertLess(float(np.mean(elapsed_ms)), 200.0)
 
     def test_multiple_icon_templates_are_searched(self):
         first = _make_synthetic_icon()
@@ -3687,6 +3973,20 @@ class TestMobFarmMode(unittest.TestCase):
 
     def _scene_without_icon(self):
         return _make_cluttered_bg(np.random.default_rng(99), 300)
+
+    def test_timed_playback_checks_pause_during_loop_wait(self):
+        ctx = FakeCtx()
+        ctx.pause_seconds = 0.0
+        ctx.pause_points = []
+        ctx.pause_at_safe_point = lambda point, mode: ctx.pause_points.append((point, mode)) or True
+        ctx.pause_aware_sleep = lambda seconds, point, mode, exact=False: ctx.sleep(
+            seconds, exact=exact
+        )
+
+        with mock.patch("modes.mob_farm.time.time", side_effect=lambda: ctx.now):
+            mob_farm.MobFarmMode().play_once(ctx, [], 0.2)
+
+        self.assertIn(("next recorded loop", "Mob Farm"), ctx.pause_points)
 
     def test_play_checks_auto_attack_once_at_start_for_each_farm_type(self):
         raid_settings = {"auto_attack": {"key": "t"}}

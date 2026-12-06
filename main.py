@@ -3,7 +3,7 @@
 Run:  python main.py
 Stop: Stop button or the hotkey (F8 by default).
 """
-
+commit w
 import ctypes
 from ctypes import wintypes
 import json
@@ -15,6 +15,7 @@ import threading
 import time
 import traceback
 import tkinter as tk
+import urllib.error
 from tkinter import font as tkfont
 from tkinter import simpledialog, ttk
 
@@ -31,10 +32,12 @@ from modes.mob_farm import TARGETED, TIMED, click_points, farm_names, safe_name
 from cards_tab import CardsTab
 from onboarding import ImageGuide
 from overlay import ClickOverlay
-from monitor import RobloxMonitor
+from monitor import RobloxMonitor, send_discord
 
 NO_PROFILE = "Shared"  # profile dropdown entry for "no profile": shared files only
 DEFAULT_WINDOW_GEOMETRY = "600x600"
+SELECTED_RAID_ROUTE = "selected_raid_route"
+INTERNAL_SETTINGS = {(SELECTED_RAID_ROUTE,)}
 
 # Settings shown by default; "Show all" displays every config value.
 # Image file names are left to the Images tab; the rest is fine-tuning most people never need.
@@ -490,6 +493,7 @@ class App:
         self.profile_var.set(made)
         self._sync_hotkeys(load_config())
         self.log(f"Profile: {made} (new: profiles/{made}/). Add config.json or images/ there for overrides.")
+        self._reset_raid_route_for_profile()
         self._refresh_view()
 
     def _pick_profile(self):
@@ -500,6 +504,7 @@ class App:
         self.profile_var.set(active_profile() or NO_PROFILE)
         self.log(f"Profile: {active_profile() or 'none (shared files only)'}")
         self._sync_hotkeys(load_config())
+        self._reset_raid_route_for_profile()
         self._refresh_view()  # reload the lists, the info line or the settings for this profile
 
     def _tabs(self):
@@ -589,8 +594,8 @@ class App:
         config = load_config()
         hotkey = str(config.get("stop_hotkey", "f8")).strip().upper() or "F8"
         pause_hotkey = str(config.get("raid_pause_hotkey", "f9")).strip().upper()
-        pause_text = (f"{pause_hotkey} to queue/resume raid pause at Next Stage or Retry"
-                      if pause_hotkey and pause_hotkey != hotkey else "raid pause shortcut disabled")
+        pause_text = (f"{pause_hotkey} to pause/resume active automation"
+                      if pause_hotkey and pause_hotkey != hotkey else "pause shortcut disabled")
         self.hotkey_hint = tk.Label(
             self.root, text=f"Press {hotkey} to stop at any time; {pause_text}",
             bg=C["bg"], fg=C["faint"], font=f(9),
@@ -760,6 +765,7 @@ class App:
     def _settings_section(self, parent, d, path, over):
         """Plain values first, under a heading for this section, then each sub-section."""
         plain = [(k, v) for k, v in d.items() if not (isinstance(v, dict) and v)
+                 and path + (k,) not in INTERNAL_SETTINGS
                  and (self.settings_show_all or (
                      path + (k,) not in HIDDEN_SETTINGS
                      and (path + (k,) in COMMON_SETTINGS or path + (k,) in over)
@@ -776,6 +782,8 @@ class App:
             for k, v in plain:
                 self._settings_row(parent, path + (k,), v, path + (k,) in over)
         for k, v in d.items():
+            if path + (k,) in INTERNAL_SETTINGS:
+                continue
             if isinstance(v, dict) and v:
                 self._settings_section(parent, v, path + (k,), over)
 
@@ -928,12 +936,12 @@ class App:
             try:
                 pause_spec = _hotkey_spec(pause_key)
             except ValueError as exc:
-                self.log(f"Invalid raid pause hotkey {pause_key!r}; pause shortcut disabled: {exc}", tag="warn")
+                self.log(f"Invalid pause hotkey {pause_key!r}; pause shortcut disabled: {exc}", tag="warn")
             else:
                 if pause_spec == stop_spec:
-                    self.log("Raid pause hotkey matches the stop hotkey; pause shortcut is disabled.", tag="warn")
+                    self.log("Pause hotkey matches the stop hotkey; pause shortcut is disabled.", tag="warn")
                 elif pause_spec:
-                    hotkeys[pause_spec] = self._request_raid_pause
+                    hotkeys[pause_spec] = self._request_pause
 
         try:
             self.hotkey_listener = keyboard.GlobalHotKeys(hotkeys)
@@ -946,9 +954,9 @@ class App:
         if hint is not None:
             shown_stop = str(stop_key or "f8").upper()
             shown_pause = str(pause_key or "").upper()
-            pause_text = (f"{shown_pause} to queue/resume raid pause at Next Stage or Retry"
+            pause_text = (f"{shown_pause} to pause/resume active automation"
                           if shown_pause and pause_spec and pause_spec != stop_spec
-                          else "raid pause shortcut disabled")
+                          else "pause shortcut disabled")
             hint.config(text=f"Press {shown_stop} to stop at any time; {pause_text}")
 
     def _capture_setting_key(self, event, var, widget):
@@ -1148,7 +1156,7 @@ class App:
         if mode.name == "Auto-clicker":
             self._build_autoclicker_controls(inner)
 
-        self.option_var = tk.StringVar(value=self.option_values.get(mode.name, ""))
+        self.option_var = tk.StringVar(value=self._initial_option_value(mode))
         self.option_widget = None
         self.clicks_btn = None
         self.action_btns = {}
@@ -1201,6 +1209,8 @@ class App:
                                      size=11, padx=10, pady=4)
                 refresh.pack(side="left", padx=(6, 0))
                 self._load_options()
+                if mode.name == "Raid":
+                    self.option_widget.bind("<<ComboboxSelected>>", self._raid_route_selected)
                 if mode.option_kind == "farms":
                     self.option_widget.bind("<<ComboboxSelected>>", lambda e: self._refresh_clicks())
                     self.clicks_btn = FlatButton(row, "◎ Show clicks", self._toggle_clicks, C["field"],
@@ -1590,6 +1600,39 @@ class App:
         if not names and kind == "routes":
             self.log("No recorded routes yet: switch the Raid task to Record Route first.")
 
+    def _initial_option_value(self, mode):
+        value = self.option_values.get(mode.name, "")
+        if mode is self.raid_mode and active_profile():
+            selected = load_config().get(SELECTED_RAID_ROUTE)
+            if isinstance(selected, str):
+                return selected
+        return value
+
+    def _reset_raid_route_for_profile(self):
+        self.option_values.pop(self.raid_mode.name, None)
+        if self.current is self.raid_mode and self.raid_action != "record":
+            self.option_var.set("")
+
+    def _raid_route_selected(self, _event=None):
+        self._remember_option()
+        self._save_selected_raid_route()
+
+    def _save_selected_raid_route(self):
+        if self.current is not self.raid_mode or self.raid_action == "record":
+            return
+        route = self.option_var.get().strip()
+        if not route or not active_profile():
+            return
+        try:
+            config = load_config()
+            if config.get(SELECTED_RAID_ROUTE) == route:
+                return
+            config[SELECTED_RAID_ROUTE] = route
+            config.pop("monitor", None)
+            save_config(config)
+        except (OSError, ValueError) as exc:
+            self.log(f"Couldn't save selected Raid route: {exc}", tag="bad")
+
     def _remember_option(self):
         if getattr(self, "option_var", None) is not None:
             self.option_values[self._active_mode().name] = self.option_var.get()
@@ -1640,6 +1683,8 @@ class App:
                 self.log("Pick a recording first (switch to Record to make one).", tag="warn")
                 return
         self._remember_option()
+        if mode_cls is self.raid_mode:
+            self._save_selected_raid_route()
         if mode_cls.name != "Auto-clicker":
             self._hide_clicks()
         try:
@@ -1648,12 +1693,13 @@ class App:
             self.log(f"Couldn't load config.json: {e}", tag="bad")
             return
         self.ctx = Context(cfg, self.log, option)  # config is re-read every start
+        ctx = self.ctx
         x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
-        self.ctx.excluded_click_region = (x, y, self.root.winfo_width(), self.root.winfo_height())
-        self.ctx.action = action
-        self.ctx.record_use_home = self.record_use_home
-        self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
-        start_delay = self.ctx.config.get("start_delay", 5)
+        ctx.excluded_click_region = (x, y, self.root.winfo_width(), self.root.winfo_height())
+        ctx.action = action
+        ctx.record_use_home = self.record_use_home
+        ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
+        start_delay = ctx.config.get("start_delay", 5)
         self.completed_lbl.config(text="")
         self.failed_lbl.config(text="")
         self.average_lbl.config(text="")
@@ -1666,18 +1712,30 @@ class App:
                  f" in {start_delay:g}s - click into Roblox now")
 
         def work():
+            mode = None
             try:
-                if self.ctx.sleep(start_delay, exact=True):
+                if ctx.sleep(start_delay, exact=True):
                     self.countdown_until = None
-                    mode_cls().run(self.ctx)
+                    mode = mode_cls()
+                    mode.run(ctx)
             except Exception as e:
                 self.log(f"Stopped: {type(e).__name__}: {e}", tag="bad")
-                if self.ctx is not None:
+                if mode is not None and mode_cls is self.raid_mode and action == "play" and not ctx.stopped:
+                    mode.stop_reason = f"Automation error ({type(e).__name__})."
+                if ctx is not None:
                     try:
                         for line in traceback.format_exc().rstrip().splitlines():
-                            self.ctx.log(f"Traceback: {line}")
+                            ctx.log(f"Traceback: {line}")
                     except OSError as log_error:
                         self.log(f"Couldn't write exception traceback to the activity log: {log_error}", tag="bad")
+            finally:
+                if (
+                    mode is not None
+                    and mode_cls is self.raid_mode
+                    and action == "play"
+                    and self._should_notify_raid_stop(ctx, mode)
+                ):
+                    self._send_raid_stop_notification(ctx, mode)
 
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
@@ -1687,12 +1745,49 @@ class App:
             self.ctx.stop()
             self._set_status("Stopping…", C["orange"])
 
-    def _request_raid_pause(self):
+    def _request_pause(self):
         ctx = self.ctx
-        if (ctx is None or not self.running() or self.current is not self.raid_mode
-                or self.raid_action != "play" or ctx.stopped):
+        if ctx is None or not self.running() or ctx.stopped:
             return
-        self.events.put(("raid_pause", ctx, ctx.toggle_pause()))
+        mode = self._active_mode()
+        if mode is self.raid_mode:
+            if self.raid_action != "play":
+                return
+        elif mode.name == "Mob Farm":
+            if getattr(ctx, "action", "") != "Play":
+                return
+        elif mode.name != "Auto-clicker":
+            return
+        self.events.put(("pause", ctx, ctx.toggle_pause(), mode.name))
+
+    @staticmethod
+    def _should_notify_raid_stop(ctx, mode):
+        return not ctx.stopped and bool(getattr(mode, "stop_reason", None))
+
+    @staticmethod
+    def _send_raid_stop_notification(ctx, mode):
+        settings = ctx.config.get("monitor", {})
+        webhook = settings.get("discord_webhook", "")
+        user_id = settings.get("discord_user_id", "")
+        if not webhook or not user_id:
+            ctx.log("Raid stop notification skipped: configure Discord User ID and Webhook in Settings.")
+            return
+
+        message = (
+            f"Raid mode stopped because {mode.stop_reason}\n"
+            f"Raids completed: {getattr(mode, 'raids', 0)}; "
+            f"raids failed: {getattr(mode, 'failed_raids', 0)}."
+        )
+        try:
+            send_discord(webhook, user_id, message, username="ACX-Tool")
+        except urllib.error.HTTPError as error:
+            ctx.log(f"Raid stop notification failed: Discord returned HTTP {error.code}.")
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            ctx.log(f"Raid stop notification failed: {type(error).__name__}.")
+        except ValueError as error:
+            ctx.log(f"Raid stop notification failed: {error}")
+        else:
+            ctx.log("Raid stop notification sent to Discord.")
 
     def finished(self):
         self.worker = None
@@ -1797,12 +1892,16 @@ class App:
             event = self.events.get()
             if event == "stop":
                 self.stop()
-            elif isinstance(event, tuple) and event[0] == "raid_pause":
-                _, ctx, result = event
+            elif isinstance(event, tuple) and event[0] == "pause":
+                _, ctx, result, mode_name = event
                 message = {
-                    "queued": "Raid pause queued; it will pause before Next Stage or Retry.",
-                    "cancelled": "Queued raid pause cancelled.",
-                    "resume": "Raid resume requested.",
+                    "queued": (
+                        f"{mode_name} pause queued; it will pause before Next Stage or Retry."
+                        if mode_name == "Raid"
+                        else f"{mode_name} pause queued; it will pause at a safe point."
+                    ),
+                    "cancelled": f"Queued {mode_name} pause cancelled.",
+                    "resume": f"{mode_name} resume requested.",
                 }[result]
                 ctx.log(message)
             elif isinstance(event, tuple) and event[0] == "autoclicker_location":
@@ -1815,9 +1914,9 @@ class App:
             elif self.ctx.stopped:
                 self._set_status("Stopping…", C["orange"])
             elif getattr(self.ctx, "pause_state", "idle") == "paused":
-                self._set_status("Raid paused (pause hotkey to resume)", C["orange"])
+                self._set_status("Paused (pause hotkey to resume)", C["orange"])
             elif getattr(self.ctx, "pause_state", "idle") == "pending":
-                self._set_status("Raid pause queued", C["orange"])
+                self._set_status("Pause queued", C["orange"])
             elif self.countdown_until:
                 left = max(0, int(self.countdown_until - time.time() + 0.99))
                 self._set_status(f"Starting in {left}s…", C["orange"])

@@ -23,6 +23,29 @@ LEGACY_TARGETED = "enemy"
 DEFAULT_ATTACK_ICON_SCORE = 0.7
 
 
+def _pause_duration(ctx):
+    return getattr(ctx, "pause_seconds", 0.0)
+
+
+def _pause_at_safe_point(ctx, point):
+    pause = getattr(ctx, "pause_at_safe_point", None)
+    if not pause:
+        return not ctx.stopped, 0.0
+    before = _pause_duration(ctx)
+    result = pause(point, "Mob Farm")
+    return result, _pause_duration(ctx) - before
+
+
+def _pause_aware_sleep(ctx, seconds, point):
+    sleep = getattr(ctx, "pause_aware_sleep", None)
+    before = _pause_duration(ctx)
+    if sleep:
+        result = sleep(seconds, point, "Mob Farm", exact=True)
+    else:
+        result = ctx.sleep(seconds, exact=True)
+    return result, _pause_duration(ctx) - before
+
+
 class _LeavingCombatSearch:
     """Find the banner full-screen once, then track it inside a padded local region."""
 
@@ -386,9 +409,11 @@ class MobFarmMode(Mode):
                     if ctx.stopped:
                         break
                     continue
+                if not _pause_at_safe_point(ctx, "next mob click")[0]:
+                    break
                 ctx.log(f"Mob {i}/{len(clicks)}: clicking x={x}, y={y}")
                 self._click(ctx, x, y, button)
-                if not ctx.sleep(s["post_click_wait_sec"], exact=True):
+                if not _pause_aware_sleep(ctx, s["post_click_wait_sec"], "next mob action")[0]:
                     break
                 if not self._wait_for(
                         ctx, image, present=False, timeout=s["clear_wait_sec"], locator=leaving_combat_search):
@@ -399,7 +424,9 @@ class MobFarmMode(Mode):
                 if self._wait_for(
                         ctx, image, present=True, timeout=s["combat_timeout_sec"], locator=leaving_combat_search):
                     ctx.log(f"Mob {i} down")
-                    ctx.sleep(s["after_kill_delay_sec"])
+                    if not _pause_aware_sleep(
+                            ctx, s["after_kill_delay_sec"], "next mob action")[0]:
+                        break
                 elif not ctx.stopped:
                     ctx.log(f"WARNING: {image} not seen within {s['combat_timeout_sec']}s; moving on to the next mob")
             if ctx.stopped:
@@ -438,11 +465,20 @@ class MobFarmMode(Mode):
         end = time.time() + s["respawn_wait_sec"]
         logged = False
         while not ctx.stopped:
+            continued, paused = _pause_at_safe_point(ctx, "enemy search")
+            end += paused
+            if not continued:
+                return False
             if time.time() >= end:
                 break
             self._move(ctx, x, y)
-            if s["hover_settle_sec"] > 0 and not ctx.sleep(s["hover_settle_sec"], exact=True):
-                return False
+            if s["hover_settle_sec"] > 0:
+                continued, paused = _pause_aware_sleep(
+                    ctx, s["hover_settle_sec"], "enemy search"
+                )
+                end += paused
+                if not continued:
+                    return False
             if time.time() >= end:
                 break
             gray = ctx.grab(search_region(x, y, s["enemy_search_radius"]))
@@ -464,10 +500,18 @@ class MobFarmMode(Mode):
         Returns True if that happened in time, False on timeout or stop."""
         end = time.time() + timeout
         while not ctx.stopped:
+            continued, paused = _pause_at_safe_point(ctx, "combat image search")
+            end += paused
+            if not continued:
+                return False
             find = locator.find if locator is not None else ctx.find
             if (find(image) is not None) == present:
                 return True
-            if time.time() >= end or not ctx.sleep(0.1, exact=True):
+            if time.time() >= end:
+                return False
+            continued, paused = _pause_aware_sleep(ctx, 0.1, "combat image search")
+            end += paused
+            if not continued:
                 return False
         return False
 
@@ -528,8 +572,25 @@ class MobFarmMode(Mode):
         keys, buttons = set(), set()
         try:
             for a in actions:
-                wait = start + a[0] - time.time()
-                if wait > 0 and not ctx.sleep(wait, exact=True):
+                while not ctx.stopped:
+                    if not keys and not buttons:
+                        continued, paused = _pause_at_safe_point(ctx, "next recorded input")
+                        start += paused
+                        if not continued:
+                            return
+                    wait = start + a[0] - time.time()
+                    if wait <= 0:
+                        break
+                    if not keys and not buttons:
+                        continued, paused = _pause_aware_sleep(
+                            ctx, min(wait, 0.1), "next recorded input"
+                        )
+                        start += paused
+                        if not continued:
+                            return
+                    elif not ctx.sleep(min(wait, 0.1), exact=True):
+                        return
+                if ctx.stopped:
                     return
                 kind = a[1]
                 if kind == "key_down":
@@ -548,9 +609,23 @@ class MobFarmMode(Mode):
                     inp.moveTo(a[3], a[4])
                     inp.mouseUp(button=a[2])
                     buttons.discard(a[2])
-            rest = start + length - time.time()
-            if rest > 0:
-                ctx.sleep(rest, exact=True)
+            while not ctx.stopped:
+                rest = start + length - time.time()
+                if rest <= 0:
+                    break
+                if not keys and not buttons:
+                    continued, paused = _pause_at_safe_point(ctx, "next recorded loop")
+                    start += paused
+                    if not continued:
+                        break
+                    continued, paused = _pause_aware_sleep(
+                        ctx, min(rest, 0.1), "next recorded loop"
+                    )
+                    start += paused
+                    if not continued:
+                        break
+                elif not ctx.sleep(min(rest, 0.1), exact=True):
+                    break
         finally:  # never leave a key or mouse button stuck down
             for k in keys:
                 inp.keyUp(k)

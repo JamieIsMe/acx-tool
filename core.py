@@ -525,6 +525,7 @@ class Context:
         self._pause_lock = threading.Lock()
         self._pause_state = "idle"
         self._pause_resume = threading.Event()
+        self._pause_seconds = 0.0
         self._log_cb = log_callback
         self.jitter_amount = config.get("human_jitter", 0.25)
 
@@ -541,6 +542,11 @@ class Context:
         with self._pause_lock:
             return self._pause_state
 
+    @property
+    def pause_seconds(self):
+        with self._pause_lock:
+            return self._pause_seconds
+
     def toggle_pause(self):
         with self._pause_lock:
             if self._pause_state == "paused":
@@ -552,21 +558,38 @@ class Context:
             self._pause_state = "pending"
             return "queued"
 
-    def pause_at_safe_point(self, point):
+    def pause_at_safe_point(self, point, mode="Raid"):
         with self._pause_lock:
             if self._pause_state != "pending":
                 return not self.stopped
             self._pause_state = "paused"
             self._pause_resume.clear()
-        self.log(f"Raid paused before {point}; press the pause hotkey again to resume.")
+        paused_at = time.monotonic()
+        self.log(f"{mode} paused before {point}; press the pause hotkey again to resume.")
         while not self.stopped and not self._pause_resume.wait(0.1):
             pass
         with self._pause_lock:
+            self._pause_seconds += time.monotonic() - paused_at
             self._pause_state = "idle"
         if self.stopped:
             return False
-        self.log(f"Raid resumed before {point}.")
+        self.log(f"{mode} resumed before {point}.")
         return True
+
+    def pause_aware_sleep(self, seconds, point, mode, exact=False):
+        duration = seconds if exact else self.jitter(seconds)
+        deadline = time.monotonic() + max(0.0, duration)
+        while not self.stopped:
+            paused_before = self.pause_seconds
+            if not self.pause_at_safe_point(point, mode):
+                return False
+            deadline += self.pause_seconds - paused_before
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            if self.stop_event.wait(min(remaining, 0.1)):
+                return False
+        return False
 
     def log(self, msg):
         line = f"{time.strftime('%H:%M:%S')}  {msg}"
@@ -1156,6 +1179,7 @@ class Homing:
         forward_calibration_attempted = False
         last_measure = None
         unreliable_measurements = 0
+        jump_forward_attempts = 0
         for move in range(1, c["max_moves"] + 1):
             if self.ctx.stopped:
                 return False
@@ -1174,6 +1198,19 @@ class Homing:
                     "not moving without a valid measurement."
                 )
                 if unreliable_measurements >= 3:
+                    if jump_forward_attempts < 5:
+                        jump_forward_attempts += 1
+                        jump_duration = max(c["min_tap_sec"], min(0.3, c["max_tap_sec"]))
+                        self.ctx.log(
+                            f"Homing: trying short jump-forward recovery "
+                            f"{jump_forward_attempts}/5 to recover scenery tracking."
+                        )
+                        self._hold({"w": jump_duration, "space": jump_duration})
+                        if not self.ctx.sleep(c["settle_sec"], exact=True):
+                            return False
+                        unreliable_measurements = 0
+                        confirmations, stuck, prev = 0, 0, None
+                        continue
                     self.ctx.log("WARNING: homing stopped because scenery could not be tracked safely.")
                     return False
                 self.ctx.sleep(c["settle_sec"], exact=True)

@@ -30,5 +30,6 @@
     ],
     "rate_value": 10.0,
     "location_mode": "fixed"
-  }
+  },
+  "selected_raid_route": "Marines"
 }

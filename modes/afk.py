@@ -44,14 +44,22 @@ def click_interval_seconds(settings):
 
 
 def _sleep_interval(ctx, seconds):
+    sleep = getattr(ctx, "pause_aware_sleep", None)
+    if sleep:
+        return sleep(seconds, "next click", "Auto-clicker", exact=True)
     deadline = time.monotonic() + seconds
     while not ctx.stopped:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return True
-        if not ctx.sleep(min(remaining, 60), exact=True):
+        if not ctx.sleep(min(remaining, 0.1), exact=True):
             return False
     return False
+
+
+def _pause_at_safe_point(ctx):
+    pause = getattr(ctx, "pause_at_safe_point", None)
+    return pause("next click", "Auto-clicker") if pause else not ctx.stopped
 
 
 def _fixed_position(settings):
@@ -109,6 +117,8 @@ class AFKMode(Mode):
         hold_seconds = min(0.01, interval / 2)
         click_count = 0
         while not ctx.stopped:
+            if not _pause_at_safe_point(ctx):
+                break
             started = time.monotonic()
             if position:
                 ctx.click(position[0], position[1], hold_sec=hold_seconds,
