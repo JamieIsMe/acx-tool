@@ -472,7 +472,7 @@ class RaidMode(Mode):
                 self.pick_card(ctx, s)
                 continue
             if c.get("confirm_image") and ctx.find(c["confirm_image"]):
-                if self.press_next_stage(ctx, c):
+                if self.press_next_stage(ctx, s):
                     self.card_picked = True
                 continue
             if self.card_picked and self.hud.setup():
@@ -521,7 +521,12 @@ class RaidMode(Mode):
                 return self.wait_for_stage(ctx, s, img)
         return "OK"
 
-    def press_next_stage(self, ctx, c):
+    def press_next_stage(self, ctx, s):
+        c = s["cards"]
+        if s.get("auto_attack", {}).get("off_before_next_stage", True):
+            # Turn auto attack off before leaving the stage (keep going even if it can't be confirmed).
+            if not self.ensure_auto_attack(ctx, s, enabled=False):
+                ctx.log("Couldn't confirm auto attack is off; clicking Next Stage anyway")
         ctx.log("Clicking Next Stage")
         if ctx.click_until_gone(c["confirm_image"], tries=6, wait=2.5):
             ctx.log("Next Stage clicked")
@@ -561,7 +566,7 @@ class RaidMode(Mode):
                 if c.get("confirm_image") and ctx.find(c["confirm_image"]):
                     ctx.log("Card picked")
                     self.card_picked = True
-                    self.press_next_stage(ctx, c)
+                    self.press_next_stage(ctx, s)
                     ctx.sleep(2.0)  # teleport to the next stage
                     return True
                 if not ctx.locate_box(c["title_image"]):

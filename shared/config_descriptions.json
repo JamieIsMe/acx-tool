@@ -105,6 +105,7 @@
       "off_image": "Image template for the auto-attack button when it is off.",
       "on_image": "Image template for the auto-attack button when it is on.",
       "key": "Key used to toggle auto-attack.",
+      "off_before_next_stage": "Turn auto attack off before clicking Next Stage.",
       "check_every_sec": "Seconds between checks that confirm auto-attack is in the expected state.",
       "match_confidence": "Minimum image-match confidence for locating the auto-attack button.",
       "sword_brightness_on": "Brightness threshold used to recognize the auto-attack icon as enabled.",

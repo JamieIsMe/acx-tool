@@ -39,7 +39,7 @@ DEFAULT_WINDOW_GEOMETRY = "600x600"
 COMMON_SETTINGS = {
     ("stop_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",), ("debug_images",),
     ("afk", "extra_key"),
-    ("raid", "reuse_first_stage"), ("raid", "auto_attack", "key"),
+    ("raid", "reuse_first_stage"), ("raid", "auto_attack", "key"), ("raid", "auto_attack", "off_before_next_stage"),
     ("mob_farm", "combat_timeout_sec"),
     ("raid", "home", "zoom_out_duration_sec"),
     ("raid", "home", "pan_view_distance_px"), ("raid", "home", "pan_view_duration_sec"),
