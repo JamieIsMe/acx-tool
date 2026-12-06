@@ -74,6 +74,7 @@
       "min_seconds": 2,
       "max_seconds": 120,
       "stall_seconds": 6,
+      "wander_when_stalled": true,
       "search_step_sec": 0.5,
       "search_pause_sec": 2,
       "max_search_steps": 10,

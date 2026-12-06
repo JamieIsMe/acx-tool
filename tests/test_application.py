@@ -537,6 +537,43 @@ class TestRaidStageTransition(unittest.TestCase):
         raid.raid_failed.assert_called_once_with(ctx, {"retry": "retry"})
         ctx.log.assert_any_call("Retry screen detected during raid; handing off to Retry handling.")
 
+    def test_fight_stays_at_stop_until_enemies_die_when_wandering_is_disabled(self):
+        raid = RaidMode()
+        raid.hud = mock.Mock()
+        raid.hud.enemies_img.return_value = np.zeros((2, 2), dtype=np.uint8)
+        raid.hud.enemies_zero.side_effect = [False, False, True]
+        raid.hud.changed.return_value = False
+        raid.ensure_auto_attack = mock.Mock()
+        raid.settings = mock.Mock(return_value={
+            "auto_attack": {"check_every_sec": 1000},
+            "cards": {"title_image": "title", "confirm_image": "next"},
+            "images": {},
+        })
+        raid._auto_checked = 100.0
+        raid.in_boss_fight = False
+        raid.move_mouse_to_side = mock.Mock()
+        raid._search_move_with_retry_checks = mock.Mock()
+        raid.walk_back = mock.Mock()
+        clock = [0.0]
+        sleep = mock.Mock(
+            side_effect=lambda seconds, exact=False: clock.__setitem__(0, clock[0] + seconds) or True
+        )
+        ctx = types.SimpleNamespace(stopped=False, log=mock.Mock(), sleep=sleep)
+
+        with mock.patch("modes.raid.time.time", side_effect=lambda: clock[0]):
+            result = raid.fight(ctx, {
+                "min_seconds": 0, "max_seconds": 0.2, "stall_seconds": 0.1,
+                "search_step_sec": 0.1, "search_pause_sec": 0, "max_search_steps": 1,
+                "wander_when_stalled": False,
+            })
+
+        self.assertIsNone(result)
+        self.assertEqual(sleep.call_count, 2)
+        raid._search_move_with_retry_checks.assert_not_called()
+        raid.walk_back.assert_not_called()
+        raid.move_mouse_to_side.assert_called_once_with(ctx)
+        ctx.log.assert_any_call("Enemy counter stalled; staying at the fight stop without wandering.")
+
     def test_fight_checks_for_retry_during_long_search_movement(self):
         raid = RaidMode()
         raid.hud = mock.Mock()
@@ -2727,6 +2764,25 @@ class TestRaidTabSelection(unittest.TestCase):
                 main.App._load_options(app)
 
                 app.option_var.set.assert_called_once_with("Marines")
+
+    def test_raid_wandering_toggle_saves_without_webhook_config(self):
+        app = main.App.__new__(main.App)
+        app.raid_wandering_var = mock.Mock()
+        app.raid_wandering_var.get.return_value = False
+        app.raid_wandering_enabled = True
+        config = {
+            "raid": {"fight": {"wander_when_stalled": True}},
+            "monitor": {"discord_webhook": "preserve elsewhere"},
+        }
+
+        with mock.patch("main.load_config", return_value=config), \
+                mock.patch("main.save_config") as save:
+            main.App._save_raid_wandering_setting(app)
+
+        saved = save.call_args.args[0]
+        self.assertFalse(saved["raid"]["fight"]["wander_when_stalled"])
+        self.assertNotIn("monitor", saved)
+        self.assertFalse(app.raid_wandering_enabled)
 
 
 class TestRaidHomeActions(unittest.TestCase):

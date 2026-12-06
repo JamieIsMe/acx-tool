@@ -68,6 +68,7 @@
       "min_seconds": "Minimum time to fight before checking whether a room is clear.",
       "max_seconds": "Maximum time to spend clearing a single room before stopping.",
       "stall_seconds": "Seconds without an enemy-counter change before searching for enemies.",
+      "wander_when_stalled": "Move around to search for enemies when the enemy counter stalls.",
       "search_step_sec": "Duration of each movement step while searching for enemies.",
       "search_pause_sec": "Pause after a search movement step, in seconds.",
       "max_search_steps": "Maximum movement steps to try when searching for enemies.",

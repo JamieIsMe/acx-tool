@@ -56,6 +56,7 @@ HIDDEN_SETTINGS = {
     ("afk", "rate_unit"), ("afk", "rate_value"), ("afk", "location_mode"),
     ("afk", "location"), ("afk", "show_location"),
     ("raid", "cards", "priority"),  # edited in the Cards tab
+    ("raid", "fight", "wander_when_stalled"),
     ("monitor", "enabled"),
 }
 SETTINGS_SECTION_TITLES = {
@@ -1088,6 +1089,9 @@ class App:
                  wraplength=520, justify="left").pack(anchor="w", pady=(4, 0))
         self.raid_action_btns = {}
         self.raid_home_menu_btn = None
+        self.raid_wandering_var = None
+        self.raid_wandering_checkbutton = None
+        self.raid_wandering_enabled = True
         if self.current is self.raid_mode:
             row = tk.Frame(inner, bg=C["panel"])
             row.pack(fill="x", pady=(12, 0))
@@ -1135,6 +1139,20 @@ class App:
                     bg=C["panel"], activebackground=C["panel"], fg=C["text"],
                     selectcolor=C["field"], highlightthickness=0, bd=0,
                 ).pack(side="left")
+            elif self.raid_action == "play":
+                fight_settings = load_config().get("raid", {}).get("fight", {})
+                self.raid_wandering_enabled = bool(fight_settings.get("wander_when_stalled", True))
+                self.raid_wandering_var = tk.BooleanVar(value=self.raid_wandering_enabled)
+                wander_row = tk.Frame(inner, bg=C["panel"])
+                wander_row.pack(fill="x", pady=(10, 0))
+                self.raid_wandering_checkbutton = tk.Checkbutton(
+                    wander_row, text="Wander to search when enemies stall",
+                    variable=self.raid_wandering_var,
+                    command=self._save_raid_wandering_setting,
+                    bg=C["panel"], activebackground=C["panel"], fg=C["text"],
+                    selectcolor=C["field"], highlightthickness=0, bd=0,
+                )
+                self.raid_wandering_checkbutton.pack(side="left")
         try:
             extra = ("" if mode.name == "Mob Farm" and self.farm_type == TIMED
                      else mode().info(load_config()))
@@ -1542,6 +1560,21 @@ class App:
         self.raid_action = action
         self._build_card()
 
+    def _save_raid_wandering_setting(self):
+        enabled = bool(self.raid_wandering_var.get())
+        if enabled == self.raid_wandering_enabled:
+            return
+        try:
+            config = load_config()
+            config.setdefault("raid", {}).setdefault("fight", {})["wander_when_stalled"] = enabled
+            config.pop("monitor", None)
+            save_config(config)
+        except (OSError, ValueError) as exc:
+            self.log(f"Couldn't save Raid wandering setting: {exc}", tag="bad")
+            self.raid_wandering_var.set(self.raid_wandering_enabled)
+            return
+        self.raid_wandering_enabled = enabled
+
     @staticmethod
     def _show_raid_home_menu(event, menu):
         try:
@@ -1801,6 +1834,8 @@ class App:
         for lbl, _ in self.page_tabs.values():
             lbl.config(cursor="arrow" if on else "hand2")
         self.stop_btn.set_enabled(on)
+        if getattr(self, "raid_wandering_checkbutton", None) is not None:
+            self.raid_wandering_checkbutton.config(state="disabled" if on else "normal")
         for name, (lbl, _) in self.tab_widgets.items():
             lbl.config(cursor="arrow" if on else "hand2")
             if name != self.current.name:

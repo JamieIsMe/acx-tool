@@ -763,8 +763,10 @@ class RaidMode(Mode):
         last_retry_check = start - 5
         last_end_check = start - 5
         prev = hud.enemies_img()
-        pattern = search_pattern(f["search_step_sec"], f["max_search_steps"])
+        wandering_enabled = f.get("wander_when_stalled", True)
+        pattern = search_pattern(f["search_step_sec"], f["max_search_steps"]) if wandering_enabled else []
         moves, si = [], 0
+        stall_logged = False
         result = None
 
         while not ctx.stopped:
@@ -779,7 +781,7 @@ class RaidMode(Mode):
             cards_cfg = self.settings(ctx)["cards"]
             if end_check and (ctx.find(cards_cfg["title_image"]) or ctx.find(cards_cfg.get("confirm_image"))):
                 break  # card menu / Next Stage: let the caller handle it
-            if now - start > f["max_seconds"]:
+            if wandering_enabled and now - start > f["max_seconds"]:
                 ctx.log("WARNING: fight stop timed out before confirming the room clear.")
                 result = "TIMEOUT"
                 break
@@ -831,25 +833,32 @@ class RaidMode(Mode):
                 break
             elif not boss_counter_waiting and hud.changed(prev, cur):
                 prev, last_change = cur, now  # a kill (or spawn) happened
+                stall_logged = False
             elif not boss_counter_waiting and now - last_change > f["stall_seconds"]:
-                if si >= len(pattern):
-                    if raid_s.get("images") and self.raid_results_visible(ctx, raid_s["images"]):
-                        ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
+                if not wandering_enabled:
+                    if not stall_logged:
+                        ctx.log("Enemy counter stalled; staying at the fight stop without wandering.")
+                        stall_logged = True
+                    last_change = now
+                else:
+                    if si >= len(pattern):
+                        if raid_s.get("images") and self.raid_results_visible(ctx, raid_s["images"]):
+                            ctx.log("Raid end screen detected during fight; handing off to Results/Retry handling.")
+                            result = "END"
+                        else:
+                            ctx.log("WARNING: enemies counter didn't change after a full search; stopping to avoid wandering.")
+                            result = "NO_PROGRESS"
+                        break
+                    key, secs = pattern[si]
+                    si += 1
+                    retry_detected, last_retry_check = self._search_move_with_retry_checks(
+                        ctx, key, secs, raid_s.get("images", {}), last_retry_check
+                    )
+                    if retry_detected:
                         result = "END"
-                    else:
-                        ctx.log("WARNING: enemies counter didn't change after a full search; stopping to avoid wandering.")
-                        result = "NO_PROGRESS"
-                    break
-                key, secs = pattern[si]
-                si += 1
-                retry_detected, last_retry_check = self._search_move_with_retry_checks(
-                    ctx, key, secs, raid_s.get("images", {}), last_retry_check
-                )
-                if retry_detected:
-                    result = "END"
-                    break
-                moves.append((key, secs))
-                last_change = now + secs - f["stall_seconds"] + f["search_pause_sec"]
+                        break
+                    moves.append((key, secs))
+                    last_change = now + secs - f["stall_seconds"] + f["search_pause_sec"]
             ctx.sleep(0.3, exact=True)
 
         if return_home and moves and result != "END":
