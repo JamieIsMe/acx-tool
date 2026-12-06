@@ -1,0 +1,35 @@
+{
+  "start_delay": 3,
+  "raid_pause_hotkey": "f5",
+  "raid": {
+    "min_raid_duration_sec": 250,
+    "home": {
+      "pan_view_distance_px": 1000,
+      "pan_view_duration_sec": 0.5
+    },
+    "cards": {
+      "priority": [
+        "Mend",
+        "Overload",
+        "Finisher",
+        "Giant Slayer",
+        "Elemental Fury",
+        "Hold the Line",
+        "Behind the Shield",
+        "Showdown",
+        "Triage",
+        "Quickcast",
+        "Second Wind"
+      ]
+    }
+  },
+  "afk": {
+    "location": [
+      970,
+      949
+    ],
+    "rate_value": 10.0,
+    "location_mode": "fixed"
+  },
+  "selected_raid_route": "Marines"
+}

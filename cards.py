@@ -17,6 +17,7 @@ the title's centre, the same way slot_dx / slot_dy are.
 
 import re
 import time
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -172,6 +173,104 @@ def card_picture(name):
                 if f.stem.lower() == want:
                     return f
     return None
+
+
+def delete_card(name):
+    """Delete every name-picture and whole-card picture for a card name."""
+    name = clean_name(name)
+    if not name:
+        return 0
+    want = name.lower()
+    removed = 0
+    for d in library_dirs():
+        if d.is_dir():
+            for f in list(d.glob("*.png")):
+                if card_name(f).lower() == want:
+                    f.unlink(missing_ok=True)
+                    removed += 1
+        full_dir = d / "full"
+        if full_dir.is_dir():
+            for f in list(full_dir.glob("*.png")):
+                if f.stem.lower() == want:
+                    f.unlink(missing_ok=True)
+                    removed += 1
+    return removed
+
+
+def rename_card(old_name, new_name):
+    """Rename every library image for a card without overwriting another card."""
+    old_name = clean_name(old_name)
+    new_name = clean_name(new_name)
+    if not old_name:
+        raise ValueError("The current card name is empty.")
+    if not new_name:
+        raise ValueError("Type the card's new name first.")
+
+    old_key = old_name.casefold()
+    new_key = new_name.casefold()
+    known = {name.casefold() for name in known_names()}
+    if old_key not in known:
+        raise ValueError(f"Card '{old_name}' was not found.")
+    if old_key != new_key and new_key in known:
+        raise ValueError(f"A card named '{new_name}' already exists.")
+
+    plan = []
+    has_name_images = False
+    for directory in library_dirs():
+        if directory.is_dir():
+            for source in directory.glob("*.png"):
+                if card_name(source).casefold() == old_key:
+                    variant = re.search(r"\s*\(\d+\)$", source.stem)
+                    suffix = variant.group(0) if variant else ""
+                    plan.append((source, source.with_name(f"{new_name}{suffix}{source.suffix}")))
+                    has_name_images = True
+        full_dir = directory / "full"
+        if full_dir.is_dir():
+            for source in full_dir.glob("*.png"):
+                if source.stem.casefold() == old_key:
+                    plan.append((source, source.with_name(f"{new_name}{source.suffix}")))
+
+    if not has_name_images:
+        raise ValueError(f"No name images were found for '{old_name}'.")
+
+    def path_key(path):
+        return str(path.absolute()).casefold()
+
+    source_keys = {path_key(source) for source, _ in plan}
+    destination_keys = set()
+    for source, destination in plan:
+        key = path_key(destination)
+        if key in destination_keys:
+            raise ValueError(f"Renaming would create duplicate file '{destination.name}'.")
+        destination_keys.add(key)
+        if destination.exists() and key not in source_keys:
+            raise ValueError(f"File '{destination.name}' already exists.")
+
+    moves = []
+    try:
+        for source, destination in plan:
+            temporary = source.with_name(f".{source.name}.{uuid.uuid4().hex}.tmp")
+            source.rename(temporary)
+            moves.append([source, temporary, destination])
+        for move in moves:
+            move[1].rename(move[2])
+            move[1] = move[2]
+    except OSError as error:
+        rollback_errors = []
+        for source, current, _ in reversed(moves):
+            if current.exists():
+                try:
+                    current.rename(source)
+                except OSError as rollback_error:
+                    rollback_errors.append(rollback_error)
+        if rollback_errors:
+            raise OSError(
+                f"Could not finish renaming '{old_name}' and rollback was incomplete: "
+                f"{rollback_errors[0]}"
+            ) from error
+        raise
+
+    return new_name
 
 
 def save_card_picture(name, source):

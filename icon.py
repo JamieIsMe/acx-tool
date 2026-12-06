@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-DEFAULT_SCALES = (0.7, 0.78, 0.88, 1.0, 1.12, 1.25, 1.4, 1.6)
+DEFAULT_SCALES = (0.75, 0.88, 1.0, 1.25, 1.5)
 MIN_EDGE_PIXELS = 12
 
 
@@ -83,7 +83,7 @@ class IconMatcher:
                 continue
 
             weights = [c / total for c in counts]
-            templates.append((gray.shape[0], gray.shape[1], bins, weights, total))
+            templates.append((gray, bins, weights, total))
         return templates
 
     def find(self, gray):
@@ -93,17 +93,22 @@ class IconMatcher:
         if gray.ndim == 3:
             gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
 
-        screen_bins = _edge_bins(gray)
+        edge_gray = gray
+        screen_bins = _edge_bins(edge_gray)
         dilated = [cv2.dilate(b, self._kernel) if self._kernel is not None else b for b in screen_bins]
-        integrals = [cv2.integral(d) for d in dilated]
 
-        sh, sw = gray.shape[:2]
+        sh, sw = edge_gray.shape[:2]
         overall_score = 0.0
         for templates in self._template_groups:
             group_score = 0.0
             group_box = None
-            for th, tw, tbins, weights, total in templates:
+            for tgray, tbins, weights, total in templates:
+                th, tw = tgray.shape[:2]
                 if th > sh or tw > sw:
+                    continue
+                direct = cv2.matchTemplate(gray, tgray, cv2.TM_CCOEFF_NORMED)
+                _, direct_score, _, _ = cv2.minMaxLoc(direct)
+                if direct_score < 0.20:
                     continue
                 vh, vw = sh - th + 1, sw - tw + 1
                 cover = np.zeros((vh, vw), dtype=np.float32)
@@ -112,18 +117,12 @@ class IconMatcher:
                         cover += cv2.matchTemplate(d, tb, cv2.TM_CCORR)
                 cover /= total
 
-                area = float(th * tw)
-                chance = np.zeros((vh, vw), dtype=np.float32)
-                for integ, weight in zip(integrals, weights):
-                    if weight > 0.0:
-                        window_sum = integ[th:, tw:] - integ[:-th, tw:] - integ[th:, :-tw] + integ[:-th, :-tw]
-                        chance += (weight / area) * window_sum.astype(np.float32)
-
-                score_map = (cover - chance) / (1.0 - chance + 1e-3)
+                score_map = cover
                 _, mx, _, loc = cv2.minMaxLoc(score_map)
                 if mx > group_score:
                     group_score = float(mx)
-                    group_box = (int(loc[0]), int(loc[1]), int(tw), int(th))
+                    box_x, box_y = loc
+                    group_box = (int(box_x), int(box_y), int(tw), int(th))
 
             if group_score >= self.min_score:
                 return group_score, group_box

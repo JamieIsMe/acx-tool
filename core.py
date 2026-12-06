@@ -2,11 +2,14 @@
 
 import json
 import math
+import os
 import platform
 import random
 import re
+import tempfile
 import threading
 import time
+from io import BytesIO
 from pathlib import Path
 
 # Windows display scaling (125%, 150%...) breaks screen coordinates unless we opt in to DPI awareness.
@@ -83,7 +86,7 @@ def set_profile(name):
     local = _read_local()
     local["profile"] = _profile
     try:
-        LOCAL_PATH.write_text(json.dumps(local, indent=1), encoding="utf-8")
+        _write_json(LOCAL_PATH, local)
     except Exception:
         pass
     return _profile
@@ -188,7 +191,7 @@ def save_window_geometry(geometry, state="normal", bounds=None):
     local["window_state"] = state
     if bounds is not None:
         local["window_bounds"] = list(bounds)
-    LOCAL_PATH.write_text(json.dumps(local, indent=1), encoding="utf-8")
+    _write_json(LOCAL_PATH, local)
 
 
 def create_profile(name):
@@ -273,12 +276,83 @@ def shared_config():
         return json.load(f)
 
 
-def load_config():
-    cfg = shared_config()
+def shared_webhook_config():
+    try:
+        with open(SHARED_DIR / "webhook_config.json", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def load_webhook_config():
+    """Load shared webhook settings, overridden by the active profile."""
+    cfg = shared_webhook_config()
     p = profile_dir()
+    if p is not None:
+        path = p / "webhook_config.json"
+        if path.is_file():
+            with open(path, encoding="utf-8") as f:
+                own = json.load(f)
+            if isinstance(own, dict):
+                cfg = _merge(cfg, own)
+    return cfg
+
+
+def save_webhook_config(new):
+    """Save monitor webhook settings in shared or the active profile."""
+    path = SHARED_DIR / "webhook_config.json"
+    p = profile_dir()
+    if p is None:
+        _write_json(path, new)
+        return path
+    shared = shared_webhook_config()
+    out = p / "webhook_config.json"
+    own = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
+    own = own if isinstance(own, dict) else {}
+    for path, value in _leaves(new):
+        if _get(shared, path) == value:
+            _drop(own, path)
+        else:
+            _set(own, path, value)
+    p.mkdir(parents=True, exist_ok=True)
+    _write_json(out, own)
+    return out
+
+
+def _migrate_legacy_monitor(config_path, webhook_path, profile=False):
+    if not config_path.is_file():
+        return
+    with open(config_path, encoding="utf-8") as f:
+        config = json.load(f)
+    if not isinstance(config, dict) or "monitor" not in config:
+        return
+
+    monitor = config.pop("monitor")
+    if not webhook_path.is_file() and monitor is not None:
+        if not isinstance(monitor, dict):
+            raise ValueError(f"monitor settings in {config_path} must be an object")
+        if profile:
+            save_webhook_config(monitor)
+        else:
+            _write_json(webhook_path, monitor)
+    _write_json(config_path, config)
+
+
+def load_config():
+    _migrate_legacy_monitor(CONFIG_PATH, SHARED_DIR / "webhook_config.json")
+    p = profile_dir()
+    if p is not None:
+        _migrate_legacy_monitor(p / "config.json", p / "webhook_config.json", profile=True)
+
+    cfg = shared_config()
     if p is not None and (p / "config.json").is_file():
         with open(p / "config.json", encoding="utf-8") as f:
             cfg = _merge(cfg, json.load(f))
+    webhook_path = SHARED_DIR / "webhook_config.json"
+    profile_webhook = p / "webhook_config.json" if p is not None else None
+    if webhook_path.is_file() or (profile_webhook is not None and profile_webhook.is_file()):
+        cfg["monitor"] = load_webhook_config()
     return cfg
 
 
@@ -322,20 +396,98 @@ def _drop(d, path):
 
 
 def _write_json(path, data):
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_bytes(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def atomic_write_bytes(path, data):
+    """Replace a file only after its full contents have been written successfully."""
+    atomic_write_many({path: data})
+
+
+def atomic_write_many(files):
+    """Write related files together, restoring their previous versions if replacement fails."""
+    prepared, backups, installed = [], [], []
+    try:
+        for path, data in files.items():
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(
+                prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+            )
+            prepared.append((path, temporary))
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(data)
+
+        for path, _ in prepared:
+            if path.exists():
+                descriptor, backup = tempfile.mkstemp(
+                    prefix=f".{path.name}.", suffix=".bak", dir=path.parent
+                )
+                os.close(descriptor)
+                os.unlink(backup)
+                os.replace(path, backup)
+                backups.append((path, backup))
+
+        for path, temporary in prepared:
+            os.replace(temporary, path)
+            installed.append(path)
+    except BaseException as error:
+        rollback_errors = []
+        for path in reversed(installed):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        for path, backup in reversed(backups):
+            try:
+                if Path(backup).exists():
+                    os.replace(backup, path)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        for _, temporary in prepared:
+            try:
+                Path(temporary).unlink(missing_ok=True)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        if rollback_errors:
+            raise OSError(
+                f"Atomic file replacement failed and rollback was incomplete: {rollback_errors[0]}"
+            ) from error
+        raise
+    for _, backup in backups:
+        Path(backup).unlink()
 
 
 def save_config(new):
     """Save an edited copy of the whole (merged) config. With no profile it becomes the shared config.json.
     With a profile, only the values that differ from the shared config.json go in the profile's config.json,
     so later changes to the shared file still reach the profile. Returns the file written."""
+    new = dict(new)
+    monitor = new.pop("monitor", None)
     p = profile_dir()
+    if p is None:
+        own = shared_config()
+        webhook_path = SHARED_DIR / "webhook_config.json"
+    else:
+        out = p / "config.json"
+        own = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
+        webhook_path = p / "webhook_config.json"
+
+    legacy_monitor = own.pop("monitor", None)
+    if monitor is not None and not isinstance(monitor, dict):
+        raise ValueError("monitor settings must be an object")
+    if legacy_monitor is not None and not isinstance(legacy_monitor, dict) and not webhook_path.is_file():
+        raise ValueError("legacy monitor settings must be an object")
+
+    if legacy_monitor is not None and not webhook_path.is_file():
+        save_webhook_config(legacy_monitor)
+    elif monitor is not None:
+        save_webhook_config(monitor)
+
     if p is None:
         _write_json(CONFIG_PATH, new)
         return CONFIG_PATH
     shared = shared_config()
-    out = p / "config.json"
-    own = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
     for path, value in _leaves(new):
         if _get(shared, path) == value:
             _drop(own, path)
@@ -349,12 +501,18 @@ def save_config(new):
 def overridden_paths():
     """Setting paths (tuples of keys) the active profile changes."""
     p = profile_dir()
-    if p is None or not (p / "config.json").is_file():
-        return set()
-    with open(p / "config.json", encoding="utf-8") as f:
-        own = json.load(f)
-    shared = shared_config()
-    return {path for path, value in _leaves(own) if _get(shared, path) != value}
+    out = set()
+    if p is not None and (p / "config.json").is_file():
+        with open(p / "config.json", encoding="utf-8") as f:
+            own = json.load(f)
+        shared = shared_config()
+        out.update({path for path, value in _leaves(own) if _get(shared, path) != value})
+    if p is not None and (p / "webhook_config.json").is_file():
+        with open(p / "webhook_config.json", encoding="utf-8") as f:
+            own = json.load(f)
+        shared = shared_webhook_config()
+        out.update({("monitor",) + path for path, value in _leaves(own) if _get(shared, path) != value})
+    return out
 
 
 class Context:
@@ -364,6 +522,10 @@ class Context:
         self.config = config
         self.option = option.strip()  # text from the app's "Option" box (e.g. a map name)
         self.stop_event = threading.Event()
+        self._pause_lock = threading.Lock()
+        self._pause_state = "idle"
+        self._pause_resume = threading.Event()
+        self._pause_seconds = 0.0
         self._log_cb = log_callback
         self.jitter_amount = config.get("human_jitter", 0.25)
 
@@ -374,6 +536,60 @@ class Context:
 
     def stop(self):
         self.stop_event.set()
+
+    @property
+    def pause_state(self):
+        with self._pause_lock:
+            return self._pause_state
+
+    @property
+    def pause_seconds(self):
+        with self._pause_lock:
+            return self._pause_seconds
+
+    def toggle_pause(self):
+        with self._pause_lock:
+            if self._pause_state == "paused":
+                self._pause_resume.set()
+                return "resume"
+            if self._pause_state == "pending":
+                self._pause_state = "idle"
+                return "cancelled"
+            self._pause_state = "pending"
+            return "queued"
+
+    def pause_at_safe_point(self, point, mode="Raid"):
+        with self._pause_lock:
+            if self._pause_state != "pending":
+                return not self.stopped
+            self._pause_state = "paused"
+            self._pause_resume.clear()
+        paused_at = time.monotonic()
+        self.log(f"{mode} paused before {point}; press the pause hotkey again to resume.")
+        while not self.stopped and not self._pause_resume.wait(0.1):
+            pass
+        with self._pause_lock:
+            self._pause_seconds += time.monotonic() - paused_at
+            self._pause_state = "idle"
+        if self.stopped:
+            return False
+        self.log(f"{mode} resumed before {point}.")
+        return True
+
+    def pause_aware_sleep(self, seconds, point, mode, exact=False):
+        duration = seconds if exact else self.jitter(seconds)
+        deadline = time.monotonic() + max(0.0, duration)
+        while not self.stopped:
+            paused_before = self.pause_seconds
+            if not self.pause_at_safe_point(point, mode):
+                return False
+            deadline += self.pause_seconds - paused_before
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            if self.stop_event.wait(min(remaining, 0.1)):
+                return False
+        return False
 
     def log(self, msg):
         line = f"{time.strftime('%H:%M:%S')}  {msg}"
@@ -397,10 +613,7 @@ class Context:
         """A *real* relative mouse movement. Roblox only notices hover from relative movement;
         pydirectinput's moveRel is absolute unless relative=True."""
         if inp is pyautogui:
-            try:
-                pyautogui.moveRel(dx, dy)
-            except TypeError:
-                pyautogui.moveRel(dx, dy)
+            pyautogui.moveRel(dx, dy)
         else:
             try:
                 inp.moveRel(dx, dy, relative=True)
@@ -754,6 +967,7 @@ class Homing:
         self.ref_ui_unit = None
         self.mask_ui_unit = None
         self.mask_ui_unit_ready = False
+        self.pending_capture = None
 
     def prepare_view(self):
         """Zoom out and set the camera to the top-down homing view."""
@@ -776,7 +990,7 @@ class Homing:
         target_x = screen_width // 2
         target_y = min(max(0, round(screen_height * 0.35)), max(0, screen_height - 1))
         mouse.position = (target_x, target_y)
-        if not self.ctx.sleep(0.03, exact=True):
+        if not self.ctx.sleep(0.5, exact=True):
             return False
 
         input_pause = inp.PAUSE
@@ -827,7 +1041,7 @@ class Homing:
         self.cal = json.loads(js.read_text(encoding="utf-8"))
         return True
 
-    def capture(self, route_name):
+    def capture(self, route_name, defer_save=False):
         """Capture a route's home and calibrate how the view moves per second of D and W."""
         shot = pyautogui.screenshot()
         self._set_reference(_work_image(shot))
@@ -839,7 +1053,6 @@ class Homing:
         self._hold({"w": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
         fwd = self.look()
         self._hold({"s": step}); self.ctx.sleep(self.cfg["settle_sec"], exact=True)
-        need = self.cfg["min_points"]
         if not all(self._reliable_measurement(m) for m in (base, right, fwd)):
             self.ctx.log("Couldn't see enough scenery to calibrate. Pick a home spot with more of the street in view.")
             return False
@@ -851,10 +1064,28 @@ class Homing:
         if abs(self.cal["x_per_sec_D"]) < 0.005 or abs(self.cal["y_per_sec_W"]) < 0.005:
             self.ctx.log("Calibration: the view barely changed when moving. Pick a home spot with closer scenery.")
             return False
+        image = BytesIO()
+        shot.save(image, format="PNG")
+        self.pending_capture = (Path(route_name).stem, image.getvalue(), dict(self.cal))
+        if not defer_save:
+            self.save_capture(route_name)
+        return True
+
+    def save_capture(self, route_name, additional_files=None):
+        """Persist a successful capture, optionally deferred until route recording completes."""
+        if self.pending_capture is None:
+            return False
+        captured_name, image, calibration = self.pending_capture
+        if captured_name != Path(route_name).stem:
+            raise ValueError("The pending home capture belongs to a different route.")
         png, js = home_paths(route_name, saving=True)
-        png.parent.mkdir(parents=True, exist_ok=True)
-        shot.save(png)
-        js.write_text(json.dumps(self.cal, indent=1), encoding="utf-8")
+        files = {
+            png: image,
+            js: (json.dumps(calibration, indent=1) + "\n").encode("utf-8"),
+        }
+        files.update(additional_files or {})
+        atomic_write_many(files)
+        self.pending_capture = None
         return True
 
     # ---- seeing --------------------------------------------------------------------------------------
@@ -947,6 +1178,8 @@ class Homing:
         stuck, prev, start, confirmations = 0, None, time.time(), 0
         forward_calibration_attempted = False
         last_measure = None
+        unreliable_measurements = 0
+        jump_forward_attempts = 0
         for move in range(1, c["max_moves"] + 1):
             if self.ctx.stopped:
                 return False
@@ -959,15 +1192,30 @@ class Homing:
             )
             if not self._reliable_measurement(m):
                 confirmations = 0
-                if prev is None or prev > 8:
-                    self.ctx.log(
-                        "Homing: scenery match is too weak or clustered; jumping forward with Space (W=0.30s)"
-                    )
-                    self._hold({"w": 0.3, "space": 0.3})
-                else:
-                    self.ctx.log("Homing: scenery briefly lost near home; retrying without jumping")
+                unreliable_measurements += 1
+                self.ctx.log(
+                    f"Homing: scenery match is unreliable ({unreliable_measurements}/3); "
+                    "not moving without a valid measurement."
+                )
+                if unreliable_measurements >= 3:
+                    if jump_forward_attempts < 5:
+                        jump_forward_attempts += 1
+                        jump_duration = max(c["min_tap_sec"], min(0.3, c["max_tap_sec"]))
+                        self.ctx.log(
+                            f"Homing: trying short jump-forward recovery "
+                            f"{jump_forward_attempts}/5 to recover scenery tracking."
+                        )
+                        self._hold({"w": jump_duration, "space": jump_duration})
+                        if not self.ctx.sleep(c["settle_sec"], exact=True):
+                            return False
+                        unreliable_measurements = 0
+                        confirmations, stuck, prev = 0, 0, None
+                        continue
+                    self.ctx.log("WARNING: homing stopped because scenery could not be tracked safely.")
+                    return False
                 self.ctx.sleep(c["settle_sec"], exact=True)
                 continue
+            unreliable_measurements = 0
             if "y_per_sec_W" not in self.cal and not forward_calibration_attempted:
                 forward_calibration_attempted = True
                 if self._calibrate_forward_y(m):

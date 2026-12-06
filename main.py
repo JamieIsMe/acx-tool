@@ -13,7 +13,9 @@ import re
 import sys
 import threading
 import time
+import traceback
 import tkinter as tk
+import urllib.error
 from tkinter import font as tkfont
 from tkinter import simpledialog, ttk
 
@@ -23,23 +25,29 @@ from core import (ROOT, Context, active_profile, create_profile, list_profiles, 
                   profile_route_names, route_names, overridden_paths, save_config, save_dir, save_window_geometry,
                   set_profile, window_bounds, window_bounds_fits_screen, window_geometry,
                   window_geometry_fits_screen, window_geometry_for_restore, window_geometry_size,
-                  window_size_fits_screen, window_state)
+                  window_size_fits_screen, window_state, save_webhook_config)
 from modes import MODES
 from modes.afk import normalize_click_rate
 from modes.mob_farm import TARGETED, TIMED, click_points, farm_names, safe_name
 from cards_tab import CardsTab
 from onboarding import ImageGuide
 from overlay import ClickOverlay
+from monitor import RobloxMonitor, send_discord
 
 NO_PROFILE = "Shared"  # profile dropdown entry for "no profile": shared files only
 DEFAULT_WINDOW_GEOMETRY = "600x600"
+SELECTED_RAID_ROUTE = "selected_raid_route"
+INTERNAL_SETTINGS = {(SELECTED_RAID_ROUTE,)}
 
 # Settings shown by default; "Show all" displays every config value.
 # Image file names are left to the Images tab; the rest is fine-tuning most people never need.
 COMMON_SETTINGS = {
-    ("stop_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",), ("debug_images",),
+    ("stop_hotkey",), ("raid_pause_hotkey",), ("match_confidence",), ("always_on_top",), ("start_delay",),
+    ("debug_images",),
+    ("monitor", "roblox_game_id"), ("monitor", "discord_user_id"), ("monitor", "discord_webhook"),
     ("afk", "extra_key"),
-    ("raid", "reuse_first_stage"), ("raid", "auto_attack", "key"), ("raid", "auto_attack", "off_before_next_stage"),
+    ("raid", "reuse_first_stage"), ("raid", "min_raid_duration_sec"), ("raid", "auto_attack", "key"),
+    ("raid", "auto_attack", "off_before_next_stage"),
     ("mob_farm", "combat_timeout_sec"),
     ("raid", "home", "zoom_out_duration_sec"),
     ("raid", "home", "pan_view_distance_px"), ("raid", "home", "pan_view_duration_sec"),
@@ -49,6 +57,7 @@ HIDDEN_SETTINGS = {
     ("afk", "rate_unit"), ("afk", "rate_value"), ("afk", "location_mode"),
     ("afk", "location"), ("afk", "show_location"),
     ("raid", "cards", "priority"),  # edited in the Cards tab
+    ("monitor", "enabled"),
 }
 SETTINGS_SECTION_TITLES = {
     (): "General",
@@ -63,13 +72,14 @@ SETTINGS_SECTION_TITLES = {
     ("raid", "end"): "End",
     ("raid", "home"): "Homing",
     ("raid", "auto_attack"): "Auto Attack",
+    ("monitor",): "Game Monitor",
 }
 KEYBIND_SETTINGS = {
-    ("stop_hotkey",), ("afk", "extra_key"), ("raid", "auto_attack", "key"),
+    ("stop_hotkey",), ("raid_pause_hotkey",), ("afk", "extra_key"), ("raid", "auto_attack", "key"),
 }
 KEYSYM_ALIASES = {
     "return": "enter", "kp_enter": "enter", "escape": "esc",
-    "backspace": "backspace", "prior": "pgup", "next": "pgdn",
+    "backspace": "backspace", "prior": "page_up", "next": "page_down",
     "control_l": "ctrl", "control_r": "ctrl",
     "shift_l": "shift", "shift_r": "shift",
     "alt_l": "alt", "alt_r": "alt",
@@ -84,6 +94,21 @@ KEYSYM_ALIASES = {
     "asciitilde": "`",
 }
 
+
+def _hotkey_spec(value):
+    """Convert a configured key name to pynput's single-key hotkey syntax."""
+    key = str(value or "").strip().lower()
+    if not key:
+        return None
+    key = KEYSYM_ALIASES.get(key, key)
+    spec = key if len(key) == 1 else f"<{key}>"
+    try:
+        keyboard.HotKey.parse(spec)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"unsupported key {value!r}") from exc
+    return spec
+
+
 # ---- look ---------------------------------------------------------------------
 C = {
     "bg": "#101219",
@@ -96,6 +121,7 @@ C = {
     "accent": "#7c5cff",
     "accent_hi": "#9479ff",
     "green": "#3ddc84",
+    "green_hi": "#6be69c",
     "red": "#ff5c6c",
     "red_hi": "#ff7a87",
     "orange": "#ffb547",
@@ -219,6 +245,7 @@ class App:
         self.root = root
         self.ctx = None
         self.worker = None
+        self.hotkey_listener = None
         self.logq = queue.Queue()
         self.events = queue.Queue()  # thread-safe requests from global input listeners
         self.modes = sorted(MODES.values(), key=lambda m: (m.order, m.name))
@@ -229,11 +256,15 @@ class App:
         self.tab_modes = [mode for mode in self.modes if mode is not self.record_route_mode]
         self.current = self.tab_modes[0]
         self.raid_action = "play"
+        self.record_use_home = True
         self.option_values = {}  # remembered option per mode while the app is open
         self.action_values = {}  # remembered Play/Record choice per mode
         self.farm_type = TARGETED
         self.countdown_until = None
         self.overlay = ClickOverlay(root)
+        self.monitor_thread = None
+        self.monitor_stop_event = None
+        self.monitor_btn = None
         self.location_listener = None
         self.autoclicker_rate_var = None
         self.autoclicker_unit_var = None
@@ -255,6 +286,8 @@ class App:
         self.page = None  # "settings" | "images" | "cards" while settings_open
         self.settings_canvas = None
         self.settings_fields = []
+        self.settings_items = []
+        self.settings_search_text = ""
         self.key_capture_widget = None
         self.key_capture_var = None
         self.settings_save_btn = None
@@ -281,8 +314,9 @@ class App:
         root.bind_all("<MouseWheel>", self._on_wheel, add="+")
 
         self.select_mode(self.current)
-        hotkey = load_config().get("stop_hotkey", "f8")
-        keyboard.GlobalHotKeys({f"<{hotkey}>": lambda: self.events.put("stop")}).start()
+        config = load_config()
+        self._sync_hotkeys(config)
+        self._sync_monitor(config)
         self.root.after(100, self.tick)
         _restore_saved_window(root)
 
@@ -316,19 +350,29 @@ class App:
         # Profile: profiles/<name>/ holds one person's own config values, images, routes and farms.
         box = tk.Frame(h, bg=C["bg"])
         box.pack(side="right")
-        tk.Label(box, text="Profile", bg=C["bg"], fg=C["muted"], font=f(10, "bold")).pack(side="left", padx=(0, 8))
+        profile_group = tk.Frame(
+            box, bg=C["field"], highlightthickness=1, highlightbackground=C["border"], padx=6, pady=3
+        )
+        profile_group.pack(side="left")
+        tk.Label(profile_group, text="Profile", bg=C["field"], fg=C["muted"], font=f(10, "bold")).pack(
+            side="left", padx=(0, 6)
+        )
         self.profile_var = tk.StringVar(value=active_profile() or NO_PROFILE)
-        self.profile_box = ttk.Combobox(box, textvariable=self.profile_var, state="readonly", width=14,
+        self.profile_box = ttk.Combobox(profile_group, textvariable=self.profile_var, state="readonly", width=14,
                                         style="Dark.TCombobox", font=f(10), postcommand=self._list_profiles)
         self.profile_box.pack(side="left")
         self.profile_box.bind("<<ComboboxSelected>>", lambda e: self._pick_profile())
-        self.new_profile_btn = FlatButton(box, "+ New", self._new_profile, C["field"], C["border"], fg=C["text"],
-                                          size=10, padx=10, pady=5)
+        self.new_profile_btn = FlatButton(profile_group, "+ New", self._new_profile, C["field"], C["border"],
+                                          fg=C["text"], size=10, padx=10, pady=5)
         self.new_profile_btn.pack(side="left", padx=(6, 0))
+        self.monitor_btn = FlatButton(box, "Monitor: Off", self._toggle_monitor, C["field"], C["border"],
+                                      fg=C["text"], size=10, padx=10, pady=5)
+        self.monitor_btn.pack(side="left", padx=(6, 0))
         self.pin_btn = FlatButton(box, "📌", self._toggle_always_on_top, C["field"], C["border"], fg=C["text"],
                                   size=10, padx=8, pady=5)
         self.pin_btn.pack(side="left", padx=(6, 0))
         self._sync_always_on_top()
+        self._sync_monitor_button(load_config())
         self._list_profiles()
 
     def _update_pin_button(self, pinned):
@@ -352,7 +396,9 @@ class App:
         pinned = not bool(new.get("always_on_top", True))
         new["always_on_top"] = pinned
         try:
+            webhook = new.pop("monitor", None)
             out = save_config(new)
+            webhook_out = save_webhook_config(webhook) if webhook is not None else out
         except Exception as e:
             self.log(f"Couldn't save always-on-top: {e}", tag="bad")
             return
@@ -364,6 +410,69 @@ class App:
             return
         self._update_pin_button(pinned)
         self.log(f"Always on top {'on' if pinned else 'off'} (saved to {out.relative_to(ROOT).as_posix()})", tag="good")
+        if self.settings_open and self.page == "settings":
+            self._build_settings()
+
+    def _sync_monitor_button(self, config=None):
+        enabled = bool((config if config is not None else load_config()).get("monitor", {}).get("enabled", False))
+        if getattr(self, "monitor_btn", None) is None:
+            return
+        if enabled:
+            self.monitor_btn.set_colours(C["green"], C["green_hi"], "#101219")
+            self.monitor_btn.config(text="Monitor: On")
+        else:
+            self.monitor_btn.set_colours(C["field"], C["border"], C["muted"])
+            self.monitor_btn.config(text="Monitor: Off")
+
+    def _stop_monitor(self):
+        stop_event = getattr(self, "monitor_stop_event", None)
+        if stop_event is not None:
+            stop_event.set()
+        self.monitor_thread = None
+        self.monitor_stop_event = None
+
+    def _start_monitor(self, config=None):
+        if getattr(self, "monitor_thread", None) is not None and self.monitor_thread.is_alive():
+            return
+        config = config if config is not None else load_config()
+        settings = config.get("monitor", {})
+        if not settings.get("enabled", False):
+            return
+        self.monitor_stop_event = threading.Event()
+        monitor = RobloxMonitor(
+            settings,
+            log_callback=self.log,
+            stop_event=self.monitor_stop_event,
+        )
+        self.monitor_thread = threading.Thread(target=monitor.run, daemon=True, name="RobloxMonitor")
+        self.monitor_thread.start()
+
+    def _sync_monitor(self, config=None):
+        config = config if config is not None else load_config()
+        enabled = bool(config.get("monitor", {}).get("enabled", False))
+        self._sync_monitor_button(config)
+        if enabled:
+            self._stop_monitor()
+            self._start_monitor(config)
+        else:
+            self._stop_monitor()
+
+    def _toggle_monitor(self):
+        config = load_config()
+        monitor = config.setdefault("monitor", {})
+        enabled = not bool(monitor.get("enabled", False))
+        monitor["enabled"] = enabled
+        try:
+            out = save_webhook_config(monitor)
+        except Exception as exc:
+            self.log(f"Couldn't save game monitor setting: {exc}", tag="bad")
+            return
+        self._sync_monitor(config)
+        self.log(
+            f"Game monitor {'enabled' if enabled else 'disabled'} "
+            f"(saved to {out.relative_to(ROOT).as_posix()})",
+            tag="good" if enabled else None,
+        )
         if self.settings_open and self.page == "settings":
             self._build_settings()
 
@@ -383,7 +492,9 @@ class App:
             return
         self._list_profiles()
         self.profile_var.set(made)
+        self._sync_hotkeys(load_config())
         self.log(f"Profile: {made} (new: profiles/{made}/). Add config.json or images/ there for overrides.")
+        self._reset_raid_route_for_profile()
         self._refresh_view()
 
     def _pick_profile(self):
@@ -393,6 +504,8 @@ class App:
         set_profile("" if name == NO_PROFILE else name)
         self.profile_var.set(active_profile() or NO_PROFILE)
         self.log(f"Profile: {active_profile() or 'none (shared files only)'}")
+        self._sync_hotkeys(load_config())
+        self._reset_raid_route_for_profile()
         self._refresh_view()  # reload the lists, the info line or the settings for this profile
 
     def _tabs(self):
@@ -479,9 +592,16 @@ class App:
             self.controls_row.pack_forget()
 
     def _footer(self):
-        hotkey = load_config().get("stop_hotkey", "f8").upper()
-        tk.Label(self.root, text=f"Press {hotkey} to stop at any time",
-                 bg=C["bg"], fg=C["faint"], font=f(9)).pack(pady=(0, 10))
+        config = load_config()
+        hotkey = str(config.get("stop_hotkey", "f8")).strip().upper() or "F8"
+        pause_hotkey = str(config.get("raid_pause_hotkey", "f9")).strip().upper()
+        pause_text = (f"{pause_hotkey} to pause/resume active automation"
+                      if pause_hotkey and pause_hotkey != hotkey else "pause shortcut disabled")
+        self.hotkey_hint = tk.Label(
+            self.root, text=f"Press {hotkey} to stop at any time; {pause_text}",
+            bg=C["bg"], fg=C["faint"], font=f(9),
+        )
+        self.hotkey_hint.pack(pady=(0, 10))
 
     # ---- tabs & option panel ----------------------------------------------------------
     def _tab_hover(self, mode, on):
@@ -520,6 +640,7 @@ class App:
 
     def _refresh_view(self):
         self._sync_always_on_top()
+        self._sync_monitor(load_config())
         if self.settings_open:
             self.open_page(self.page)
         else:
@@ -597,6 +718,17 @@ class App:
                                      wraplength=520, justify="left", anchor="w")
         self.settings_msg.pack(fill="x", pady=(2, 6))
 
+        search_row = tk.Frame(inner, bg=C["panel"])
+        search_row.pack(fill="x", pady=(0, 6))
+        tk.Label(search_row, text="Search", bg=C["panel"], fg=C["muted"], font=f(9)).pack(side="left")
+        self.settings_search_var = tk.StringVar(value=self.settings_search_text)
+        search_entry = tk.Entry(
+            search_row, textvariable=self.settings_search_var, bg=C["field"], fg=C["text"],
+            insertbackground=C["text"], relief="flat", font=f(10), highlightthickness=1,
+            highlightbackground=C["border"], highlightcolor=C["accent"],
+        )
+        search_entry.pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=3)
+
         area = tk.Frame(inner, bg=C["panel"])
         area.pack(fill="x")
         canvas = tk.Canvas(area, bg=C["panel"], highlightthickness=0, height=238)
@@ -611,11 +743,14 @@ class App:
         self.settings_canvas = canvas
 
         self.settings_fields = []
+        self.settings_items = []
         cfg, over = load_config(), overridden_paths()
         self._settings_section(body, cfg, (), over)
         self.settings_saved_state = self._settings_form_state()
         for _, _, var, _ in self.settings_fields:
             var.trace_add("write", self._settings_changed)
+        self.settings_search_var.trace_add("write", self._filter_settings)
+        self._filter_settings()
         self._update_settings_save_button()
 
     def _settings_form_state(self):
@@ -631,23 +766,34 @@ class App:
     def _settings_section(self, parent, d, path, over):
         """Plain values first, under a heading for this section, then each sub-section."""
         plain = [(k, v) for k, v in d.items() if not (isinstance(v, dict) and v)
+                 and path + (k,) not in INTERNAL_SETTINGS
                  and (self.settings_show_all or (
                      path + (k,) not in HIDDEN_SETTINGS
                      and (path + (k,) in COMMON_SETTINGS or path + (k,) in over)
                  ))]
         if plain:
             title = SETTINGS_SECTION_TITLES.get(path, " › ".join(path))
-            tk.Label(parent, text=title, bg=C["panel"], fg=C["accent_hi"], font=f(10, "bold"),
-                     anchor="w").pack(fill="x", pady=(10 if self.settings_fields else 0, 2))
+            heading = tk.Label(parent, text=title, bg=C["panel"], fg=C["accent_hi"], font=f(10, "bold"),
+                               anchor="w")
+            heading.pack(fill="x", pady=(10 if self.settings_fields else 0, 2))
+            if not hasattr(self, "settings_items"):
+                self.settings_items = []
+            self.settings_items.append((path, heading, True, {"fill": "x",
+                                                              "pady": (10 if self.settings_fields else 0, 2)}))
             for k, v in plain:
                 self._settings_row(parent, path + (k,), v, path + (k,) in over)
         for k, v in d.items():
+            if path + (k,) in INTERNAL_SETTINGS:
+                continue
             if isinstance(v, dict) and v:
                 self._settings_section(parent, v, path + (k,), over)
 
     def _settings_row(self, parent, path, value, changed):
         row = tk.Frame(parent, bg=C["panel"])
         row.pack(fill="x", pady=2, padx=(0, 6))
+        if not hasattr(self, "settings_items"):
+            self.settings_items = []
+        self.settings_items.append((tuple(path), row, False, {"fill": "x", "pady": 2, "padx": (0, 6)}))
         label = tk.Label(row, text=("● " if changed else "") + path[-1], bg=C["panel"],
                          fg=C["accent_hi"] if changed else C["text"], font=f(10), width=24, anchor="w")
         label.pack(side="left")
@@ -683,6 +829,35 @@ class App:
                               highlightcolor=C["accent"])
             widget.pack(side="left", fill="x", expand=True, ipady=3)
         self.settings_fields.append((path, value, var, widget))
+
+    def _settings_search_matches(self, path, query):
+        searchable = [" ".join(path), *path, self._setting_description(path)]
+        for depth in range(1, len(path) + 1):
+            section_path = path[:depth]
+            title = SETTINGS_SECTION_TITLES.get(section_path)
+            if title:
+                searchable.append(title)
+        return query.casefold() in " ".join(searchable).casefold()
+
+    def _filter_settings(self, *_):
+        query = self.settings_search_var.get().strip()
+        self.settings_search_text = query
+        matching_paths = {
+            path for path, _, is_section, _ in self.settings_items
+            if not is_section and self._settings_search_matches(path, query)
+        }
+        for _, widget, _, _ in self.settings_items:
+            widget.pack_forget()
+        for path, widget, is_section, options in self.settings_items:
+            visible = (
+                any(setting_path[:len(path)] == path for setting_path in matching_paths)
+                if is_section else path in matching_paths
+            )
+            if visible:
+                widget.pack(**options)
+        canvas = getattr(self, "settings_canvas", None)
+        if canvas is not None:
+            canvas.yview_moveto(0)
 
     def _setting_description(self, path):
         description = getattr(self, "setting_descriptions", {})
@@ -739,6 +914,52 @@ class App:
         widget.focus_set()
         return "break"
 
+    def _sync_hotkeys(self, config=None):
+        config = config if config is not None else load_config()
+        old_listener = getattr(self, "hotkey_listener", None)
+        if old_listener is not None:
+            old_listener.stop()
+            old_listener.join(timeout=0.5)
+            self.hotkey_listener = None
+
+        stop_key = config.get("stop_hotkey", "f8")
+        try:
+            stop_spec = _hotkey_spec(stop_key) or _hotkey_spec("f8")
+        except ValueError as exc:
+            self.log(f"Invalid stop hotkey {stop_key!r}; using F8: {exc}", tag="warn")
+            stop_spec = _hotkey_spec("f8")
+            stop_key = "f8"
+
+        hotkeys = {stop_spec: lambda: self.events.put("stop")}
+        pause_key = config.get("raid_pause_hotkey", "f9")
+        pause_spec = None
+        if pause_key:
+            try:
+                pause_spec = _hotkey_spec(pause_key)
+            except ValueError as exc:
+                self.log(f"Invalid pause hotkey {pause_key!r}; pause shortcut disabled: {exc}", tag="warn")
+            else:
+                if pause_spec == stop_spec:
+                    self.log("Pause hotkey matches the stop hotkey; pause shortcut is disabled.", tag="warn")
+                elif pause_spec:
+                    hotkeys[pause_spec] = self._request_pause
+
+        try:
+            self.hotkey_listener = keyboard.GlobalHotKeys(hotkeys)
+            self.hotkey_listener.start()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.hotkey_listener = None
+            self.log(f"Couldn't start keyboard shortcuts: {exc}", tag="bad")
+
+        hint = getattr(self, "hotkey_hint", None)
+        if hint is not None:
+            shown_stop = str(stop_key or "f8").upper()
+            shown_pause = str(pause_key or "").upper()
+            pause_text = (f"{shown_pause} to pause/resume active automation"
+                          if shown_pause and pause_spec and pause_spec != stop_spec
+                          else "pause shortcut disabled")
+            hint.config(text=f"Press {shown_stop} to stop at any time; {pause_text}")
+
     def _capture_setting_key(self, event, var, widget):
         if self.key_capture_widget is not widget:
             return
@@ -773,12 +994,9 @@ class App:
                 return float(text)
         if isinstance(original, float):
             return float(text)
-        try:  # lists, null and anything else: JSON, e.g. ["Shackles", "Steady Footing"]
-            return json.loads(text)
-        except ValueError:
-            if original is None:  # e.g. afk.extra_key: null -> a key name, or blank for none
-                return text.strip() or None
-            raise
+        if original is None:
+            return text.strip() or None
+        return json.loads(text)  # lists and other structured values are entered as JSON
 
     def _save_settings(self):
         new, bad = load_config(), []
@@ -795,14 +1013,32 @@ class App:
             for k in path[:-1]:
                 d = d[k]
             d[path[-1]] = value
+        for path, _original, var, widget in self.settings_fields:
+            if path not in KEYBIND_SETTINGS:
+                continue
+            value = var.get()
+            if path == ("stop_hotkey",) and not value.strip():
+                bad.append(".".join(path))
+                widget.config(highlightbackground=C["red"])
+                continue
+            if value.strip():
+                try:
+                    _hotkey_spec(value)
+                except ValueError:
+                    bad.append(".".join(path))
+                    widget.config(highlightbackground=C["red"])
         if bad:
-            msg = (f"Not saved: {', '.join(bad)} {'isn' if len(bad) == 1 else 'aren'}'t valid "
-                   f"(lists look like [\"a\", \"b\"]).")
+            hint = (" Hotkeys must be supported key names; lists use JSON like [\"a\", \"b\"]."
+                    if any(tuple(path.split(".")) in KEYBIND_SETTINGS for path in bad)
+                    else " Lists use JSON like [\"a\", \"b\"].")
+            msg = f"Not saved: {', '.join(bad)} {'isn' if len(bad) == 1 else 'aren'}'t valid.{hint}"
             self.log(msg, tag="warn")
             self.settings_msg.config(text=msg, fg=C["orange"])
             return
         try:
+            webhook = new.pop("monitor", None)
             out = save_config(new)
+            webhook_out = save_webhook_config(webhook) if webhook is not None else out
         except Exception as e:
             self.log(f"Couldn't save settings: {e}", tag="bad")
             self.settings_msg.config(text=f"Couldn't save settings: {e}", fg=C["red"])
@@ -816,9 +1052,13 @@ class App:
             self.log(msg, tag="bad")
             self._build_settings(msg, C["red"])
             return
-        msg = (f"✓ Saved to {out.relative_to(ROOT).as_posix()}. Always-on-top applied now; "
+        destinations = {out.relative_to(ROOT).as_posix()}
+        destinations.add(webhook_out.relative_to(ROOT).as_posix())
+        msg = (f"✓ Saved to {', '.join(sorted(destinations))}. Always-on-top and hotkeys apply now; "
                "other settings take effect on the next Start.")
         self.log(msg, tag="good")
+        self._sync_hotkeys(load_config())
+        self._sync_monitor(load_config())
         self._build_settings(msg, C["green"])  # refresh the ● marks
 
     def _on_wheel(self, e):
@@ -883,6 +1123,19 @@ class App:
                 "<Button-1>", lambda e, menu=home_menu: self._show_raid_home_menu(e, menu)
             )
             self.raid_action_btns["home_menu"] = self.raid_home_menu_btn
+            if self.raid_action == "record":
+                home_row = tk.Frame(inner, bg=C["panel"])
+                home_row.pack(fill="x", pady=(10, 0))
+                tk.Label(home_row, text="Starting position", bg=C["panel"], fg=C["text"],
+                         font=f(10, "bold"), width=14, anchor="w").pack(side="left")
+                self.record_home_var = tk.BooleanVar(value=self.record_use_home)
+                tk.Checkbutton(
+                    home_row, text="Use and record a home position",
+                    variable=self.record_home_var,
+                    command=lambda: setattr(self, "record_use_home", bool(self.record_home_var.get())),
+                    bg=C["panel"], activebackground=C["panel"], fg=C["text"],
+                    selectcolor=C["field"], highlightthickness=0, bd=0,
+                ).pack(side="left")
         try:
             extra = ("" if mode.name == "Mob Farm" and self.farm_type == TIMED
                      else mode().info(load_config()))
@@ -904,7 +1157,7 @@ class App:
         if mode.name == "Auto-clicker":
             self._build_autoclicker_controls(inner)
 
-        self.option_var = tk.StringVar(value=self.option_values.get(mode.name, ""))
+        self.option_var = tk.StringVar(value=self._initial_option_value(mode))
         self.option_widget = None
         self.clicks_btn = None
         self.action_btns = {}
@@ -957,6 +1210,8 @@ class App:
                                      size=11, padx=10, pady=4)
                 refresh.pack(side="left", padx=(6, 0))
                 self._load_options()
+                if mode.name == "Raid":
+                    self.option_widget.bind("<<ComboboxSelected>>", self._raid_route_selected)
                 if mode.option_kind == "farms":
                     self.option_widget.bind("<<ComboboxSelected>>", lambda e: self._refresh_clicks())
                     self.clicks_btn = FlatButton(row, "◎ Show clicks", self._toggle_clicks, C["field"],
@@ -1346,6 +1601,39 @@ class App:
         if not names and kind == "routes":
             self.log("No recorded routes yet: switch the Raid task to Record Route first.")
 
+    def _initial_option_value(self, mode):
+        value = self.option_values.get(mode.name, "")
+        if mode is self.raid_mode and active_profile():
+            selected = load_config().get(SELECTED_RAID_ROUTE)
+            if isinstance(selected, str):
+                return selected
+        return value
+
+    def _reset_raid_route_for_profile(self):
+        self.option_values.pop(self.raid_mode.name, None)
+        if self.current is self.raid_mode and self.raid_action != "record":
+            self.option_var.set("")
+
+    def _raid_route_selected(self, _event=None):
+        self._remember_option()
+        self._save_selected_raid_route()
+
+    def _save_selected_raid_route(self):
+        if self.current is not self.raid_mode or self.raid_action == "record":
+            return
+        route = self.option_var.get().strip()
+        if not route or not active_profile():
+            return
+        try:
+            config = load_config()
+            if config.get(SELECTED_RAID_ROUTE) == route:
+                return
+            config[SELECTED_RAID_ROUTE] = route
+            config.pop("monitor", None)
+            save_config(config)
+        except (OSError, ValueError) as exc:
+            self.log(f"Couldn't save selected Raid route: {exc}", tag="bad")
+
     def _remember_option(self):
         if getattr(self, "option_var", None) is not None:
             self.option_values[self._active_mode().name] = self.option_var.get()
@@ -1396,6 +1684,8 @@ class App:
                 self.log("Pick a recording first (switch to Record to make one).", tag="warn")
                 return
         self._remember_option()
+        if mode_cls is self.raid_mode:
+            self._save_selected_raid_route()
         if mode_cls.name != "Auto-clicker":
             self._hide_clicks()
         try:
@@ -1404,9 +1694,13 @@ class App:
             self.log(f"Couldn't load config.json: {e}", tag="bad")
             return
         self.ctx = Context(cfg, self.log, option)  # config is re-read every start
-        self.ctx.action = action
-        self.ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
-        start_delay = self.ctx.config.get("start_delay", 5)
+        ctx = self.ctx
+        x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
+        ctx.excluded_click_region = (x, y, self.root.winfo_width(), self.root.winfo_height())
+        ctx.action = action
+        ctx.record_use_home = self.record_use_home
+        ctx.farm_type = self.farm_type if mode_cls.name == "Mob Farm" else TARGETED
+        start_delay = ctx.config.get("start_delay", 5)
         self.completed_lbl.config(text="")
         self.failed_lbl.config(text="")
         self.average_lbl.config(text="")
@@ -1419,12 +1713,30 @@ class App:
                  f" in {start_delay:g}s - click into Roblox now")
 
         def work():
+            mode = None
             try:
-                if self.ctx.sleep(start_delay, exact=True):
+                if ctx.sleep(start_delay, exact=True):
                     self.countdown_until = None
-                    mode_cls().run(self.ctx)
+                    mode = mode_cls()
+                    mode.run(ctx)
             except Exception as e:
                 self.log(f"Stopped: {type(e).__name__}: {e}", tag="bad")
+                if mode is not None and mode_cls is self.raid_mode and action == "play" and not ctx.stopped:
+                    mode.stop_reason = f"Automation error ({type(e).__name__})."
+                if ctx is not None:
+                    try:
+                        for line in traceback.format_exc().rstrip().splitlines():
+                            ctx.log(f"Traceback: {line}")
+                    except OSError as log_error:
+                        self.log(f"Couldn't write exception traceback to the activity log: {log_error}", tag="bad")
+            finally:
+                if (
+                    mode is not None
+                    and mode_cls is self.raid_mode
+                    and action == "play"
+                    and self._should_notify_raid_stop(ctx, mode)
+                ):
+                    self._send_raid_stop_notification(ctx, mode)
 
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
@@ -1433,6 +1745,50 @@ class App:
         if self.ctx and self.running():
             self.ctx.stop()
             self._set_status("Stopping…", C["orange"])
+
+    def _request_pause(self):
+        ctx = self.ctx
+        if ctx is None or not self.running() or ctx.stopped:
+            return
+        mode = self._active_mode()
+        if mode is self.raid_mode:
+            if self.raid_action != "play":
+                return
+        elif mode.name == "Mob Farm":
+            if getattr(ctx, "action", "") != "Play":
+                return
+        elif mode.name != "Auto-clicker":
+            return
+        self.events.put(("pause", ctx, ctx.toggle_pause(), mode.name))
+
+    @staticmethod
+    def _should_notify_raid_stop(ctx, mode):
+        return not ctx.stopped and bool(getattr(mode, "stop_reason", None))
+
+    @staticmethod
+    def _send_raid_stop_notification(ctx, mode):
+        settings = ctx.config.get("monitor", {})
+        webhook = settings.get("discord_webhook", "")
+        user_id = settings.get("discord_user_id", "")
+        if not webhook or not user_id:
+            ctx.log("Raid stop notification skipped: configure Discord User ID and Webhook in Settings.")
+            return
+
+        message = (
+            f"Raid mode stopped because {mode.stop_reason}\n"
+            f"Raids completed: {getattr(mode, 'raids', 0)}; "
+            f"raids failed: {getattr(mode, 'failed_raids', 0)}."
+        )
+        try:
+            send_discord(webhook, user_id, message, username="ACX-Tool")
+        except urllib.error.HTTPError as error:
+            ctx.log(f"Raid stop notification failed: Discord returned HTTP {error.code}.")
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            ctx.log(f"Raid stop notification failed: {type(error).__name__}.")
+        except ValueError as error:
+            ctx.log(f"Raid stop notification failed: {error}")
+        else:
+            ctx.log("Raid stop notification sent to Discord.")
 
     def finished(self):
         self.worker = None
@@ -1537,6 +1893,18 @@ class App:
             event = self.events.get()
             if event == "stop":
                 self.stop()
+            elif isinstance(event, tuple) and event[0] == "pause":
+                _, ctx, result, mode_name = event
+                message = {
+                    "queued": (
+                        f"{mode_name} pause queued; it will pause before Next Stage or Retry."
+                        if mode_name == "Raid"
+                        else f"{mode_name} pause queued; it will pause at a safe point."
+                    ),
+                    "cancelled": f"Queued {mode_name} pause cancelled.",
+                    "resume": f"{mode_name} resume requested.",
+                }[result]
+                ctx.log(message)
             elif isinstance(event, tuple) and event[0] == "autoclicker_location":
                 self._set_autoclicker_location(*event[1])
         while not self.logq.empty():
@@ -1546,6 +1914,10 @@ class App:
                 self.finished()
             elif self.ctx.stopped:
                 self._set_status("Stopping…", C["orange"])
+            elif getattr(self.ctx, "pause_state", "idle") == "paused":
+                self._set_status("Paused (pause hotkey to resume)", C["orange"])
+            elif getattr(self.ctx, "pause_state", "idle") == "pending":
+                self._set_status("Pause queued", C["orange"])
             elif self.countdown_until:
                 left = max(0, int(self.countdown_until - time.time() + 0.99))
                 self._set_status(f"Starting in {left}s…", C["orange"])
@@ -1554,7 +1926,18 @@ class App:
         self.root.after(100, self.tick)
 
     def _on_close(self):
+        self.stop()
+        worker = getattr(self, "worker", None)
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=2)
+            if worker.is_alive():
+                print("[warn] Automation worker did not stop before the window closed.")
+        listener = getattr(self, "hotkey_listener", None)
+        if listener is not None:
+            listener.stop()
+            listener.join(timeout=0.5)
         self._stop_location_pick()
+        self._stop_monitor()
         try:
             state = "zoomed" if self.root.state() == "zoomed" else "normal"
             bounds = _current_window_bounds(self.root)
